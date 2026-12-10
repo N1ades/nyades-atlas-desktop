@@ -4,8 +4,12 @@ mod files;
 mod git_history;
 mod vault;
 mod watch;
+mod updater;
+mod updater_win;
+mod updater_install;
+mod updater_policy;
 use serde_json::{Value, json};
-use std::{path::PathBuf, sync::Mutex, thread};
+use std::{path::PathBuf, sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}, thread};
 use tauri::{
     Emitter, Manager, WebviewWindowBuilder,
     menu::{Menu, MenuItem},
@@ -17,6 +21,10 @@ struct Data {
     root: Result<PathBuf, String>,
     watcher: Mutex<String>,
     resume: Mutex<Value>,
+    mutation: Arc<Mutex<()>>,
+    closing: Arc<AtomicBool>,
+    updating: Arc<AtomicBool>,
+    health: Mutex<Option<PathBuf>>,
 }
 #[tauri::command]
 fn snapshot(state: tauri::State<'_, Data>) -> Result<Value, String> {
@@ -180,6 +188,18 @@ fn main() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let args = std::env::args().collect::<Vec<_>>();
+    if args.get(1).map(String::as_str)==Some("--atlas-update-identity"){
+        std::process::exit(if updater_policy::identity(&args){0}else{2});
+    }
+    if args.get(1).map(String::as_str)==Some("--apply-atlas-update"){
+        std::process::exit(match updater_install::apply_cli(&args){Ok(())=>0,Err(e)=>{eprintln!("{e}");2}});
+    }
+    if args.get(1).map(String::as_str)==Some("--atlas-update-policy"){
+        std::process::exit(match updater_install::check_install_policy(){Ok(())=>0,Err(e)=>{eprintln!("{e}");2}});
+    }
+    if args.get(1).map(String::as_str)==Some("--check-update"){
+        match updater::latest(){Ok(x)=>{println!("{}",json!({"current":updater::VERSION,"offer":x}));return},Err(e)=>{eprintln!("{e}");std::process::exit(2)}}
+    }
     if args.iter().any(|a| a == "--check-open-card") {
         let result = (|| -> Result<String, String> {
             let r = vault::locate();
@@ -220,6 +240,7 @@ fn main() {
         }
     }
     let root = vault::locate();
+    let health=match updater_install::health_stage(&args){Ok(x)=>x,Err(e)=>{eprintln!("{e}");std::process::exit(2)}};
     let initial = requested_card(&root, &args)
         .ok()
         .flatten()
@@ -235,6 +256,10 @@ fn main() {
             root,
             watcher: Mutex::new("не запущено".into()),
             resume: Mutex::new(initial),
+            mutation: Arc::new(Mutex::new(())),
+            closing: Arc::new(AtomicBool::new(false)),
+            updating: Arc::new(AtomicBool::new(false)),
+            health: Mutex::new(health),
         })
         .invoke_handler(tauri::generate_handler![
             snapshot,
@@ -251,7 +276,10 @@ fn main() {
             resume,
             to_tray,
             quit,
-            chrome
+            chrome,
+            check_update,
+            install_update,
+            atlas_update_ready
         ])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Открыть Atlas", true, None::<&str>)?;
@@ -306,12 +334,16 @@ fn main() {
                         let h = app.handle().clone();
                         thread::spawn(move || {
                             let d = h.state::<Data>();
-                            if let Ok(root) = &d.root {
-                                sync_history(&d.history, root);
+                            {
+                                let Ok(_gate)=d.mutation.lock() else{return};
+                                if d.closing.load(Ordering::Acquire){return}
+                                if let Ok(root) = &d.root {sync_history(&d.history, root);}
                             }
                             let _ = h.emit("atlas-change", ());
                             for msg in rx {
                                 let d = h.state::<Data>();
+                                let Ok(_gate)=d.mutation.lock() else{break};
+                                if d.closing.load(Ordering::Acquire){break}
                                 if let Err(err) = msg {
                                     if let Ok(mut w) = d.watcher.lock() {
                                         *w = err
@@ -402,7 +434,10 @@ async fn attach_file(
     encoded: String,
 ) -> Result<String, String> {
     let p = state.root.clone()?;
+    let gate=state.mutation.clone();let closing=state.closing.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _g=gate.lock().map_err(|_|"Atlas is closing")?;
+        if closing.load(Ordering::Acquire){return Err("Atlas is restarting for an update".into())}
         attachment::attach(&p, &relative, &id, &name, &encoded)
     })
     .await
@@ -450,6 +485,8 @@ fn history_restore(
     file: String,
     commit: String,
 ) -> Result<(), String> {
+    let _g=state.mutation.lock().map_err(|_|"Atlas is closing")?;
+    if state.closing.load(Ordering::Acquire){return Err("Atlas is restarting for an update".into())}
     git_history::restore(
         state.root.as_ref().map_err(Clone::clone)?,
         &*state.history.lock().map_err(|_| "History")?,
@@ -466,4 +503,39 @@ fn sync_history(history: &Mutex<git_history::History>, root: &std::path::Path) {
     if let Ok(mut h) = history.lock() {
         *h = copy;
     }
+}
+
+#[tauri::command]
+async fn check_update()->Result<Value,String>{
+    let offer=tauri::async_runtime::spawn_blocking(updater::latest).await.map_err(|e|e.to_string())??;
+    Ok(json!({"current":updater::VERSION,"edition":"public","offer":offer}))
+}
+#[tauri::command]
+async fn install_update(app:tauri::AppHandle,state:tauri::State<'_,Data>,version:String)->Result<(),String>{
+    let root=state.root.clone()?;
+    if state.updating.swap(true,Ordering::AcqRel){return Err("An update is already being prepared".into())}
+    let gate=state.mutation.clone();let closing=state.closing.clone();let updating=state.updating.clone();
+    let result=tauri::async_runtime::spawn_blocking(move||->Result<(),String>{
+        let prepared=updater_install::prepare(&version)?;
+        let _guard=gate.lock().map_err(|_|"Atlas work gate unavailable")?;
+        if closing.swap(true,Ordering::AcqRel){return Err("Atlas is already closing".into())}
+        if let Err(e)=updater_install::launch(prepared,&root){
+            closing.store(false,Ordering::Release);return Err(e)
+        }
+        Ok(())
+    }).await.map_err(|e|e.to_string()).and_then(|x|x);
+    if result.is_ok(){app.exit(0)}else{state.closing.store(false,Ordering::Release);updating.store(false,Ordering::Release)}
+    result
+}
+
+#[tauri::command]
+fn atlas_update_ready(state:tauri::State<'_,Data>)->Result<(),String>{
+    let mut health=state.health.lock().map_err(|_|"Atlas update state unavailable")?;
+    let Some(stage)=health.as_ref() else{return Ok(())};
+    let root=state.root.as_ref().map_err(Clone::clone)?;
+    vault::read_vault(root)?;
+    if state.watcher.lock().map_err(|_|"Watcher state unavailable")?.as_str()!="live"{return Err("Vault watcher did not start".into())}
+    updater_install::report_health(stage)?;
+    *health=None;
+    Ok(())
 }

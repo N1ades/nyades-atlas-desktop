@@ -22,7 +22,7 @@ The public edition is local-first. It does not automatically push vaults to GitH
 
 ## Try a fictional example
 
-Download the Windows executable from a successful main-branch [Actions](https://github.com/N1ades/nyades-atlas-desktop/actions) workflow artifact, or build from source. Windows x64 requires Microsoft Edge WebView2 Runtime. Git is optional for local history. Use a trusted Git for Windows installation on PATH; keep the executable outside untrusted vault folders and enable auto-history only for a trusted, vault-owned Git root.
+Download the Windows x64 ZIP from [GitHub Releases](https://github.com/N1ades/nyades-atlas-desktop/releases), or build from source. Main-branch [Actions](https://github.com/N1ades/nyades-atlas-desktop/actions) artifacts are preview builds, not the stable update channel. Windows x64 requires Microsoft Edge WebView2 Runtime. Git is optional for local history. Use a trusted Git for Windows installation on PATH; keep the executable outside untrusted vault folders and enable auto-history only for a trusted, vault-owned Git root.
 
 ```powershell
 python tools/create_demo.py --destination .\.local\demo
@@ -31,6 +31,14 @@ python tools/create_demo.py --destination .\.local\demo
 ```
 
 The example contains fabricated projects and observations. Never use a real private vault as a repository fixture or screenshot. Copy demo data to a separate folder before initializing Git for history; the app checks that the Git root is exactly that vault.
+
+## Portable updates
+
+The public edition checks the latest published stable GitHub Release at startup and periodically while running. It only downloads the exact official Windows x64 executable from this repository after you choose **Install and restart** in the Updates panel. The release must contain a GitHub-provided SHA-256 digest matching both the downloaded size and bytes. The application uses Windows TLS trust; the repository owner and GitHub release integrity are the trust boundary, not a separately signed update channel.
+
+Keep the portable file named `nyades-atlas.exe`, `Nyades Atlas.exe`, or `Nyades-Atlas-Windows-x64.exe` in a trusted, non-shared writable local folder inside your Windows user profile. Run Atlas without administrator elevation. Network drives, redirected folders outside the user profile, and broad write ACLs require manual updates. The updater stages the download next to the original, waits for Atlas work to finish, and verifies the original installation before atomically replacing only the executable. The selected vault is passed unchanged to the new version for read-only validation and reopening. A verified previous executable remains in the sibling update staging directory beside a durable update journal. The new UI must report successful graph and watcher startup before installation is accepted; the helper attempts to restore the previous executable and reports errors if any post-close step fails. If Windows or the computer stops in the middle of an update, quit Atlas, locate the stage with the matching journal and verify the SHA-256 of its previous.exe before restoring the original executable; never restore a mismatching file. The app does not update blindly or use an unrelated version registry.
+
+This channel is for the public local-first edition only. It must not replace another edition or an independently customized build that contains features absent here. If updates cannot be installed automatically, acquire the matching edition from its trusted distribution and preserve your vault. The ZIP contains the app and the accompanying licensing notices.
 
 ## Build and test
 
@@ -56,4 +64,4 @@ For a new project layout: `python tools/project_layout.py --vault <vault-path> r
 
 ## License
 
-MIT, copyright 2026 Nyades / Nyades Lab. See [LICENSE](LICENSE). Dependencies retain their respective licenses. The Windows CI artifact includes the MIT license and a generated third-party notice listing the exact locked dependency licenses, available notice texts, and source links.
+MIT, copyright 2026 Nyades / Nyades Lab. See [LICENSE](LICENSE). Dependencies retain their respective licenses. The Windows CI artifact and release ZIP include the MIT license and a generated third-party notice listing the exact locked dependency licenses, available notice texts, and source links.

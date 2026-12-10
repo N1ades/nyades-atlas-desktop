@@ -2,6 +2,7 @@ name: Windows CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -16,6 +17,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
@@ -24,10 +26,18 @@ jobs:
           python-version: '3.12'
       - name: Install tested Rust toolchain
         run: rustup toolchain install 1.98.1 --profile minimal
+      - name: Verify stable tag belongs to main
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          if ($LASTEXITCODE -ne 0) { throw "Release tag must point to a reviewed commit on main" }
+          python -c "import sys; sys.path.insert(0,'tools'); import release_windows as r; print(r.version_tag(sys.argv[1]))" "$env:GITHUB_REF_NAME"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Rust tests
         run: cargo +1.98.1 test --locked
       - name: Frontend tests
-        run: node --test tools/tests.cjs tools/file-event-dedupe.test.cjs tools/obsolete-blocker.test.cjs tools/theme.test.cjs
+        run: node --test tools/tests.cjs tools/file-event-dedupe.test.cjs tools/obsolete-blocker.test.cjs tools/theme.test.cjs tools/updater.test.cjs
       - name: Vault tools tests
         run: python -m unittest discover -s tools -p "test_*.py"
       - name: Build Windows executable
@@ -41,6 +51,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $process = Start-Process -FilePath "target/release/nyades-atlas.exe" -ArgumentList '--check','--vault',"`"$env:RUNNER_TEMP/nyades-atlas-demo`"" -Wait -PassThru -WindowStyle Hidden
           if ($process.ExitCode -ne 0) { exit $process.ExitCode }
+      - name: Verify executable product, public edition and version
+        if: github.ref_type == 'tag'
+        shell: pwsh
+        run: |
+          $version = $env:GITHUB_REF_NAME.Substring(1)
+          $exe = Start-Process -FilePath "target/release/nyades-atlas.exe" -ArgumentList '--atlas-update-identity','nyades-atlas','public',$version -Wait -PassThru -WindowStyle Hidden
+          if ($exe.ExitCode -ne 0) { throw "Executable identity mismatch" }
       - name: Package executable and dependency notices
         run: python tools/package_windows.py --exe target/release/nyades-atlas.exe --destination "${{ runner.temp }}/nyades-atlas-dist" --toolchain 1.98.1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -49,3 +66,35 @@ jobs:
           path: ${{ runner.temp }}/nyades-atlas-dist/
           if-no-files-found: error
           retention-days: 14
+
+  release:
+    if: github.ref_type == 'tag' && github.repository == 'N1ades/nyades-atlas-desktop'
+    needs: build
+    concurrency:
+      group: atlas-stable-releases
+      cancel-in-progress: false
+    runs-on: windows-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: Nyades-Atlas-Windows-x64
+          path: ${{ runner.temp }}/nyades-atlas-dist
+      - name: Prepare release bytes without executing artifact
+        shell: pwsh
+        run: |
+          python tools/release_windows.py --source "$env:RUNNER_TEMP/nyades-atlas-dist" --destination "$env:RUNNER_TEMP/nyades-release" --tag "$env:GITHUB_REF_NAME"
+      - name: Verify and publish exact Windows distribution
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python tools/release_windows.py --destination "$env:RUNNER_TEMP/nyades-release" --tag "$env:GITHUB_REF_NAME" --publish
