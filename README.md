@@ -8,6 +8,7 @@ A Windows desktop workspace for project knowledge, evidence, and agent coordinat
 - File activity and local Git history, including version inspection and non-overwriting restore.
 - Attach images and static HTML mockups; open and copy card paths for collaboration.
 - Background tray app; close the window to keep file watching.
+- Seven appearance presets (Dark, Light, Violet, Rose, Ocean, Forest, Custom), with neutral Dark as default. The title-bar Theme control includes Hue Shift for decorative accents and collection colors, independent reset, and saved preferences. Semantic states retain their own hue and contrast.
 
 Hover a status in the legend to preview that status without filtering or moving the canvas.
 
@@ -15,11 +16,13 @@ Hover a status in the legend to preview that status without filtering or moving 
 
 ![Hover preview of outstanding blockers](docs/images/status-preview.png)
 
+![Light appearance with Hue Shift](docs/images/themes.png)
+
 The public edition is local-first. It does not automatically push vaults to GitHub. A dedicated root Secrets store is outside the public app allowlist; ordinary notes and assets can still contain sensitive data. Do not place credentials in ordinary notes; built-in checks are best-effort, not secret management. Local Git auto-commits use an explicit file allowlist when the vault itself is a Git root on main. Remote publication and backup are separate, manual owner decisions.
 
 ## Try a fictional example
 
-Download the Windows executable from a successful main-branch [Actions](https://github.com/N1ades/nyades-atlas-desktop/actions) workflow artifact, or build from source. Windows x64 requires Microsoft Edge WebView2 Runtime. Git is optional for local history. Use a trusted Git for Windows installation on PATH; keep the executable outside untrusted vault folders.
+Download the Windows executable from a successful main-branch [Actions](https://github.com/N1ades/nyades-atlas-desktop/actions) workflow artifact, or build from source. Windows x64 requires Microsoft Edge WebView2 Runtime. Git is optional for local history. Use a trusted Git for Windows installation on PATH; keep the executable outside untrusted vault folders and enable auto-history only for a trusted, vault-owned Git root.
 
 ```powershell
 python tools/create_demo.py --destination .\.local\demo
@@ -35,7 +38,7 @@ Install Rust 1.98.1 (the CI-tested toolchain) with the Windows MSVC toolchain, V
 
 ```powershell
 cargo test --locked
-node --test tools/tests.cjs tools/file-event-dedupe.test.cjs tools/obsolete-blocker.test.cjs
+node --test tools/tests.cjs tools/file-event-dedupe.test.cjs tools/obsolete-blocker.test.cjs tools/theme.test.cjs
 python -m unittest discover -s tools -p "test_*.py"
 cargo build --release --locked
 ```
