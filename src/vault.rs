@@ -22,7 +22,31 @@ fn data(root: &Path, rel: &str, limit: u64) -> Result<String> {
     let text = String::from_utf8(bytes).map_err(|_| format!("{rel}: нужен UTF-8"))?;
     Ok(text.trim_start_matches('\u{feff}').to_owned())
 }
+pub(crate) fn ordinary_path(root:&Path,rel:&str,allow_missing:bool)->Result<()>{
+    use std::os::windows::fs::MetadataExt;
+    if rel.is_empty()||rel.contains([':', '\\', '\0'])||!Path::new(rel).components().all(|c|matches!(c,Component::Normal(_))){
+        return Err("Invalid relative vault path".into())
+    }
+    let root_meta=std::fs::symlink_metadata(root).map_err(|_|"Cannot inspect vault root")?;
+    if !root_meta.is_dir()||root_meta.file_attributes()&0x400!=0{return Err("Vault root is not an ordinary directory".into())}
+    let mut path=root.to_path_buf();
+    let mut parts=Path::new(rel).components().peekable();
+    while let Some(part)=parts.next(){
+        path.push(part);
+        match std::fs::symlink_metadata(&path){
+            Ok(m)=>{
+                if m.file_attributes()&0x400!=0||m.file_type().is_symlink()||(parts.peek().is_some()&&!m.is_dir()){
+                    return Err(format!("Vault path is not an ordinary local path: {rel}"))
+                }
+            },
+            Err(e) if allow_missing&&e.kind()==std::io::ErrorKind::NotFound=>return Ok(()),
+            Err(_)=>return Err(format!("Cannot inspect vault path: {rel}"))
+        }
+    }
+    Ok(())
+}
 pub fn checked(root: &Path, rel: &str) -> Result<PathBuf> {
+    ordinary_path(root,rel,false)?;
     if rel.is_empty()
         || rel.contains([':', '\\', '\0'])
         || !Path::new(rel)

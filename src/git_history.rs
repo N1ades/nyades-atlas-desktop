@@ -46,12 +46,13 @@ pub struct History {
 static SECRET: LazyLock<regex::Regex> = LazyLock::new(|| {
     regex::Regex::new(r#"(?i)(?:api[_-]?key|client[_-]?secret|password|passphrase|access[_-]?token|refresh[_-]?token|authorization)\s*[:=]\s*['"]?[A-Za-z0-9_\-+./=]{12,}|-----BEGIN [A-Z ]*PRIVATE KEY-----|gh[pousr]_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{20,}|AKIA[A-Z0-9]{16}"#).unwrap()
 });
-fn run(root: &Path, name: &str, args: &[&str]) -> Result<Output> {
+pub(crate) fn run(root: &Path, name: &str, args: &[&str]) -> Result<Output> {
     if name != "git" { return Err("Only local Git is supported".into()); }
-    let mut c = Command::new("git");
+    let executable=crate::sync_compat::standard_git().unwrap_or_else(||PathBuf::from("git"));
+    let mut c = Command::new(executable);
     c.current_dir(root)
         .creation_flags(0x08000000)
-        .env("GIT_TERMINAL_PROMPT", "0");
+        .env("GIT_TERMINAL_PROMPT", "0").env("GIT_NO_REPLACE_OBJECTS","1");
     for k in [
         "GIT_DIR",
         "GIT_WORK_TREE",
@@ -59,13 +60,14 @@ fn run(root: &Path, name: &str, args: &[&str]) -> Result<Output> {
         "GIT_COMMON_DIR",
         "GIT_OBJECT_DIRECTORY",
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+        "GIT_CONFIG_COUNT","GIT_CONFIG_PARAMETERS","GIT_CONFIG_GLOBAL","GIT_CONFIG_SYSTEM","GIT_CONFIG_NOSYSTEM","GIT_CONFIG","GIT_EXEC_PATH","GIT_SSL_NO_VERIFY",
     ] {
         c.env_remove(k);
     }
     if name == "git" {
         c.args([
             "-c",
-            "core.hooksPath=.git/atlas-no-hooks",
+            "core.hooksPath=NUL",
             "-c",
             "core.fsmonitor=false",
             "-c",
@@ -76,7 +78,7 @@ fn run(root: &Path, name: &str, args: &[&str]) -> Result<Output> {
     }
     c.args(args).output().map_err(|e| format!("{name}: {e}"))
 }
-fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
+pub(crate) fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     let r = run(root, "git", args)?;
     if !r.status.success() {
         return Err(format!(
@@ -87,12 +89,12 @@ fn git_bytes(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
     }
     Ok(r.stdout)
 }
-fn git(root: &Path, args: &[&str]) -> Result<String> {
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String> {
     String::from_utf8(git_bytes(root, args)?)
         .map(|s| s.trim().to_string())
         .map_err(|_| "Git: ожидался UTF-8".into())
 }
-fn commit_id(x: &str) -> bool {
+pub(crate) fn commit_id(x: &str) -> bool {
     matches!(x.len(), 40 | 64) && x.bytes().all(|b| b.is_ascii_hexdigit())
 }
 pub fn card(x: &str) -> bool {
@@ -121,7 +123,7 @@ pub fn card(x: &str) -> bool {
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
     })
 }
-fn attachment(x: &str) -> bool {
+pub(crate) fn attachment(x: &str) -> bool {
     x.strip_prefix("Assets/Attachments/").is_some_and(|f| {
         f.len() < 250
             && f.bytes()
@@ -143,8 +145,13 @@ fn structural(x: &str) -> bool {
             | ".gitignore"
     )
 }
-fn allowed(x: &str) -> bool {
+pub(crate) fn allowed(x: &str) -> bool {
     card(x) || attachment(x) || structural(x)
+}
+// Dedicated root encrypted/secret paths are compatibility-preserved metadata only.
+// Never add them to ordinary local commit/staging/history and never inspect their values.
+pub(crate) fn protected_secret(x:&str)->bool{
+    x.split('/').next().is_some_and(|s|s.eq_ignore_ascii_case("Secrets"))
 }
 fn split0(b: &[u8]) -> Result<Vec<String>> {
     b.split(|x| *x == 0)
@@ -152,10 +159,42 @@ fn split0(b: &[u8]) -> Result<Vec<String>> {
         .map(|x| String::from_utf8(x.to_vec()).map_err(|_| "Git: путь не UTF-8".to_string()))
         .collect()
 }
-fn csv(root: &Path, args: &[&str]) -> Result<Vec<String>> {
+pub(crate) fn csv(root: &Path, args: &[&str]) -> Result<Vec<String>> {
     split0(&git_bytes(root, args)?)
 }
-fn is_local_root(root: &Path) -> Result<()> {
+pub(crate) fn validate_git_storage(root:&Path)->Result<()>{
+    use std::os::windows::fs::MetadataExt;
+    vault::ordinary_path(root,".git",false)?;
+    let base=root.join(".git");
+    if !base.is_dir(){return Err("Only an ordinary local vault-owned Git directory is supported".into())}
+    let mut stack=vec![(base,0usize)];let mut count=0usize;
+    while let Some((dir,depth))=stack.pop(){
+        if depth>32{return Err("Git metadata directory depth exceeds validation scope".into())}
+        let m=fs::symlink_metadata(&dir).map_err(|_|"Cannot inspect Git metadata directory")?;
+        if !m.is_dir()||m.file_attributes()&0x400!=0{return Err("Git metadata contains a nonordinary path".into())}
+        for entry in fs::read_dir(&dir).map_err(|_|"Cannot inspect Git metadata")?{
+            let entry=entry.map_err(|_|"Cannot inspect Git metadata entry")?;
+            count+=1;if count>100_000{return Err("Git metadata entry count exceeds validation scope".into())}
+            let path=entry.path();let m=fs::symlink_metadata(&path).map_err(|_|"Cannot inspect Git metadata entry")?;
+            if m.file_attributes()&0x400!=0||m.file_type().is_symlink(){return Err("Git metadata contains a reparse path; manual review required".into())}
+            if m.is_dir(){stack.push((path,depth+1))}else if !m.is_file(){return Err("Git metadata contains a nonordinary entry".into())}
+        }
+    }
+    Ok(())
+}
+pub(crate) fn is_local_root(root: &Path) -> Result<()> {
+    vault::ordinary_path(root,".git",false)?;
+    if !root.join(".git").is_dir(){return Err("Only an ordinary local vault-owned Git directory is supported".into())}
+    for rel in [".git/HEAD",".git/config",".git/index",".git/packed-refs",".git/objects",".git/refs",".git/objects/info",".git/objects/pack",".git/info"]{
+        vault::ordinary_path(root,rel,true)?;
+    }
+    for rel in [".git/objects/info/alternates",".git/objects/info/http-alternates",".git/info/grafts",".git/shallow"]{
+        match fs::symlink_metadata(root.join(rel)){
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            _=>return Err("Git object sources require manual review".into())
+        }
+    }
+    if !git(root,&["for-each-ref","--format=%(refname)","refs/replace"])?.is_empty(){return Err("Git replacement refs require manual review".into())}
     let found = PathBuf::from(git(root, &["rev-parse", "--show-toplevel"])?)
         .canonicalize()
         .map_err(|e| e.to_string())?;
@@ -164,7 +203,7 @@ fn is_local_root(root: &Path) -> Result<()> {
     }
     Ok(())
 }
-fn check_text(name: &str, b: &[u8]) -> Result<()> {
+pub(crate) fn check_text(name: &str, b: &[u8]) -> Result<()> {
     if let Ok(s) = std::str::from_utf8(b) {
         if SECRET.is_match(s) {
             return Err(format!(
@@ -235,6 +274,7 @@ fn requested_paths(
         }
     }
     for n in tracked {
+        if protected_secret(n){continue}
         if card(n) && root.join(n).exists() && !paths.contains(n) {
             return Err(format!("Карточка пока не валидна: {n}"));
         }
@@ -256,35 +296,76 @@ fn requested_paths(
     }
     Ok(paths)
 }
-pub fn commit(root: &Path, graph: &Value) -> Result<Option<String>> {
-    check_storage(root)?;
+fn check_attrs(root:&Path,paths:&BTreeSet<String>)->Result<()>{
+    let names:Vec<&str>=paths.iter().map(String::as_str).collect();
+    for batch in names.chunks(64){
+        let mut args=vec!["check-attr","-z","filter","working-tree-encoding","--"];
+        args.extend_from_slice(batch);
+        let fields=csv(root,&args)?;
+        if fields.len()!=batch.len()*6||fields.chunks_exact(3).any(|f|!matches!(f[2].as_str(),"unspecified"|"unset")){
+            return Err("Automatic Git history refuses active external filters or encoding transforms".into())
+        }
+    }
+    Ok(())
+}
+pub fn commit(root:&Path,graph:&Value)->Result<Option<String>>{
+    commit_with_mode(root,graph,crate::sync_compat::EncryptedMode::LocalOnly)
+}
+pub(crate) fn commit_with_mode(root: &Path, graph: &Value, mode:crate::sync_compat::EncryptedMode) -> Result<Option<String>> {
+    use crate::ciphertext::{self,DATABASE};
+    let preserve=mode==crate::sync_compat::EncryptedMode::PreserveExistingCiphertext;
+    validate_git_storage(root)?;
     is_local_root(root)?;
+    check_storage(root)?;
     if git(root, &["symbolic-ref", "--short", "HEAD"])? != "main" {
         return Err("Автокоммит только на ветке main".into());
     }
     let tracked: BTreeSet<_> = csv(root, &["ls-files", "-z"])?.into_iter().collect();
-    if tracked.iter().any(|p| !allowed(p)) {
+    if tracked.iter().any(|p| !allowed(p)&&!protected_secret(p)) {
         return Err("Есть файлы Git вне allowlist; автоматизация на паузе".into());
     }
     let pending = csv(root, &["diff", "--cached", "--name-only", "-z"])?;
     if pending.iter().any(|p| !allowed(p)) {
         return Err("Есть неизвестные staged-файлы; автоматизация на паузе".into());
     }
-    let desired = requested_paths(root, graph, &tracked)?;
+    // Existing tracked ciphertext can be kept in the explicit opt-in mode only.
+    // Never force-add a new store or stage a deleted/malformed file.
+    if preserve{
+        if !tracked.contains(DATABASE){return Err("Existing ciphertext is not tracked; no automatic creation".into())}
+        ciphertext::verify_file(root)?;
+    }
+    let mut desired = requested_paths(root, graph, &tracked)?;
+    if preserve{desired.insert(DATABASE.into());}
+    for path in &desired{vault::ordinary_path(root,path,true)?;}
+    let attr_paths=desired.union(&tracked).cloned().collect();
+    check_attrs(root,&attr_paths)?;
     let mut args = vec!["add", "-A", "--"];
     args.extend(
         desired
             .iter()
+            .filter(|n|n.as_str()!=DATABASE)
             .map(String::as_str),
     );
     if args.len() > 3 {
         git(root, &args)?;
+    }
+    let result=(||->Result<Option<String>>{
+    if preserve{
+        ciphertext::verify_file(root)?;
+        git(root,&["add","--",DATABASE])?;
     }
     let staged = csv(root, &["diff", "--cached", "--name-only", "-z"])?;
     if staged.is_empty() {
         return Ok(None);
     }
     for n in &staged {
+        if n==DATABASE{
+            if !preserve||!desired.contains(n){return Err("Opaque ciphertext was not explicitly selected".into())}
+            ciphertext::verify_file(root)?;
+            let bytes=git_bytes(root,&["show",&format!(":{DATABASE}")])?;
+            ciphertext::verify_blob(&bytes)?;
+            continue;
+        }
         if !allowed(n) || !desired.contains(n) {
             return Err("Staged-файл вне проверенного набора".into());
         }
@@ -294,7 +375,7 @@ pub fn commit(root: &Path, graph: &Value) -> Result<Option<String>> {
             check_text(n, &b)?
         }
     }
-    if csv(root, &["diff", "--name-only", "-z"])?
+    if csv(root, &["diff", "--no-ext-diff", "--no-textconv", "--name-only", "-z"])?
         .iter()
         .any(|n| desired.contains(n))
     {
@@ -316,6 +397,14 @@ pub fn commit(root: &Path, graph: &Value) -> Result<Option<String>> {
         ],
     )?;
     Ok(Some(git(root, &["rev-parse", "HEAD"])?))
+    })();
+    if result.is_err()&&preserve{
+        // No preexisting excluded staged paths were accepted. Undo only our exact index action.
+        if csv(root,&["diff","--cached","--name-only","-z"]).ok().is_some_and(|paths|paths.iter().any(|p|p==DATABASE)){
+            git(root,&["restore","--staged","--",DATABASE])?;
+        }
+    }
+    result
 }
 fn tree(root: &Path, c: &str) -> Result<BTreeMap<String, String>> {
     let b = git_bytes(root, &["ls-tree", "-r", "-z", c])?;
@@ -461,6 +550,7 @@ impl History {
         if self.index.tip == head {
             return Ok(());
         }
+        validate_git_storage(root)?;
         let span;
         if self.index.tip.is_empty() {
             span = head.clone()
@@ -490,14 +580,35 @@ impl History {
         Ok(())
     }
     pub fn sync(&mut self, root: &Path) {
-        let res = (|| -> Result<String> {
+        use crate::sync_compat::{self,EncryptedMode,SyncOutcome};
+        let res=(||->Result<String>{
+            let _exclusive=sync_compat::operation_lock(root)?;
             self.refresh(root)?;
-            let s = vault::read_vault(root)?;
-            commit(root, &s["graph"])?;
+            let snapshot=vault::read_vault(root)?;
+            let config=sync_compat::configured(root);
+            let mode=config.as_ref().ok().and_then(|p|p.as_ref()).map(|p|p.mode()).unwrap_or(EncryptedMode::LocalOnly);
+            if let Err(e)=commit_with_mode(root,&snapshot["graph"],mode){
+                if mode==EncryptedMode::PreserveExistingCiphertext{
+                    // Preserve ordinary note history, but never hide the encrypted/remote blocker.
+                    commit(root,&snapshot["graph"])?;
+                    self.refresh(root)?;
+                    return Ok(format!("Git: local notes saved; encrypted sync paused: {e}"));
+                }
+                return Err(e)
+            }
             self.refresh(root)?;
-            Ok("Git · сохранено локально".into())
+            match config{
+                Ok(Some(p))=>match sync_compat::sync_configured(root,&p){
+                    Ok(SyncOutcome::AlreadyCurrent)=>Ok("Git: private origin current".into()),
+                    Ok(SyncOutcome::Synced)=>Ok("Git: saved to verified private origin".into()),
+                    Err(e)=>Ok(format!("Git: local commit saved; private sync paused: {e}")),
+                },
+                Ok(None) if sync_compat::prior_encrypted_choice(root)=>Ok("Git: local history; choose how to preserve the existing encrypted-store preference".into()),
+                Ok(None)=>Ok("Git: local history".into()),
+                Err(e)=>Ok(format!("Git: local history; sync preference paused: {e}")),
+            }
         })();
-        self.status = res.unwrap_or_else(|e| format!("Git · {e}"))
+        self.status=res.unwrap_or_else(|e|format!("Git: {e}"));
     }
     pub fn recent(&self) -> Value {
         let mut m = Map::new();
@@ -556,6 +667,7 @@ pub fn restore(root: &Path, h: &History, file: &str, commit: &str) -> Result<()>
     if !card(file) {
         return Err("Некорректный путь карточки".into());
     }
+    vault::ordinary_path(root,file,true)?;
     let mut parent = root.to_path_buf();
     for part in file.split('/').take(file.split('/').count() - 1) {
         parent.push(part);

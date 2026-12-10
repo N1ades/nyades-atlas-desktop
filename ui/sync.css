@@ -1,0 +1,21 @@
+/* The existing footer status doubles as the opt-in configuration entry point. */
+.syncStatusButton{flex:none;border:1px solid var(--theme-line);border-radius:4px;background:transparent;color:var(--theme-muted);padding:4px 7px;cursor:pointer;font-size:11px;white-space:nowrap}
+.syncStatusButton:hover,.syncStatusButton:focus-visible{color:var(--theme-accent);text-decoration:underline;text-underline-offset:3px}
+.syncModal{max-width:min(510px,calc(100vw - 24px));max-height:calc(100vh - 24px);overflow:auto}
+.syncModal .inside{padding:18px}
+.syncModal .syncRepository{display:grid;gap:5px;border:1px solid var(--theme-line);border-radius:6px;padding:10px;margin:12px 0}
+.syncModal .syncRepository small,.syncModal .syncHint{color:var(--theme-muted)}
+.syncModal .syncRepository strong{font-size:15px;overflow-wrap:anywhere}
+.syncModal .syncChoice{display:grid;grid-template-columns:auto 1fr;gap:10px;padding:10px 0;align-items:start}
+.syncModal .syncChoice input,.syncModal .syncConfirm input{accent-color:var(--theme-accent);margin-top:4px}
+.syncModal .syncChoice span{display:grid;gap:3px}
+.syncModal .syncChoice b{font-size:14px;font-weight:600}
+.syncModal .syncChoice small{font-size:12px;line-height:1.45;color:var(--theme-muted)}
+.syncModal .syncNotice{padding:9px 10px;border-left:3px solid var(--status-progress);background:var(--theme-raised);font-size:12px;line-height:1.5}
+.syncModal .syncConfirm{display:flex;gap:8px;align-items:flex-start;font-size:13px;margin:12px 0}
+.syncModal .syncActions{display:flex;flex-wrap:wrap;gap:7px}
+.syncModal #syncError{color:var(--status-blocked);font-size:12px;overflow-wrap:anywhere}
+.syncModal #syncState{font-size:13px;line-height:1.4}
+.syncModal button:disabled{opacity:.5;cursor:default}
+
+.syncModal fieldset{border:0;padding:0;margin:0}.syncModal legend{font-size:14px;font-weight:600;margin-bottom:3px}

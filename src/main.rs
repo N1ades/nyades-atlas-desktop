@@ -2,6 +2,8 @@
 mod attachment;
 mod files;
 mod git_history;
+mod sync_compat;
+mod ciphertext;
 mod vault;
 mod watch;
 mod updater;
@@ -188,6 +190,9 @@ fn main() {
         SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
     let args = std::env::args().collect::<Vec<_>>();
+    if let Some(result)=sync_compat::cli(&args){
+        match result{Ok(v)=>{println!("{v}");return},Err(e)=>{eprintln!("{e}");std::process::exit(2)}}
+    }
     if args.get(1).map(String::as_str)==Some("--atlas-update-identity"){
         std::process::exit(if updater_policy::identity(&args){0}else{2});
     }
@@ -279,7 +284,11 @@ fn main() {
             chrome,
             check_update,
             install_update,
-            atlas_update_ready
+            atlas_update_ready,
+            git_sync_status,
+            git_sync_enable,
+            git_sync_disable,
+            git_sync_now
         ])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Открыть Atlas", true, None::<&str>)?;
@@ -538,4 +547,47 @@ fn atlas_update_ready(state:tauri::State<'_,Data>)->Result<(),String>{
     updater_install::report_health(stage)?;
     *health=None;
     Ok(())
+}
+
+#[tauri::command]
+async fn git_sync_status(state:tauri::State<'_,Data>)->Result<Value,String>{
+    let root=state.root.clone()?;
+    tauri::async_runtime::spawn_blocking(move||sync_compat::compatibility_status(&root)).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
+async fn git_sync_enable(app:tauri::AppHandle,state:tauri::State<'_,Data>,origin:String,mode:sync_compat::EncryptedMode)->Result<(),String>{
+    let root=state.root.clone()?;let gate=state.mutation.clone();let closing=state.closing.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lock=gate.lock().map_err(|_|"Atlas work gate unavailable")?;
+        if closing.load(Ordering::Acquire){return Err("Atlas is restarting".into())}
+        sync_compat::enable(&root,&origin,mode)
+    }).await.map_err(|e|e.to_string())??;
+    if let Ok(mut history)=state.history.lock(){history.status="Git: private repository verified; sync enabled".into()}
+    let _=app.emit("atlas-change",());Ok(())
+}
+#[tauri::command]
+async fn git_sync_disable(app:tauri::AppHandle,state:tauri::State<'_,Data>)->Result<(),String>{
+    let root=state.root.clone()?;let gate=state.mutation.clone();let closing=state.closing.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let _lock=gate.lock().map_err(|_|"Atlas work gate unavailable")?;
+        if closing.load(Ordering::Acquire){return Err("Atlas is restarting".into())}
+        sync_compat::disable(&root)
+    }).await.map_err(|e|e.to_string())??;
+    if let Ok(mut history)=state.history.lock(){history.status="Git: local history".into()}
+    let _=app.emit("atlas-change",());Ok(())
+}
+#[tauri::command]
+async fn git_sync_now(app:tauri::AppHandle,state:tauri::State<'_,Data>)->Result<(),String>{
+    let root=state.root.clone()?;let gate=state.mutation.clone();let closing=state.closing.clone();
+    let mut history=state.history.lock().map_err(|_|"Git state unavailable")?.clone();
+    let (result,history)=tauri::async_runtime::spawn_blocking(move||->Result<_,String>{
+        let _lock=gate.lock().map_err(|_|"Atlas work gate unavailable")?;
+        if closing.load(Ordering::Acquire){return Err("Atlas is restarting".into())}
+        let result=sync_compat::sync_now(&root);
+        let _=history.refresh(&root);
+        history.status=match &result{Ok(_)=>"Git: verified private origin current".into(),Err(e)=>format!("Git: sync paused; local history retained: {e}")};
+        Ok((result,history))
+    }).await.map_err(|e|e.to_string())??;
+    if let Ok(mut h)=state.history.lock(){*h=history}
+    let _=app.emit("atlas-change",());result.map(|_|())
 }

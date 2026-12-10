@@ -18,7 +18,7 @@ Hover a status in the legend to preview that status without filtering or moving 
 
 ![Light appearance with Hue Shift](docs/images/themes.png)
 
-The public edition is local-first. It does not automatically push vaults to GitHub. A dedicated root Secrets store is outside the public app allowlist; ordinary notes and assets can still contain sensitive data. Do not place credentials in ordinary notes; built-in checks are best-effort, not secret management. Local Git auto-commits use an explicit file allowlist when the vault itself is a Git root on main. Remote publication and backup are separate, manual owner decisions.
+The public edition is local-first. Remote sync is off by default, even when the vault already has an origin. Explicitly enable an existing verified private GitHub HTTPS repository using the footer Git status or the sync command below. Atlas never creates the repository, rewrites its remote, forces a push, fetches or merges changes automatically. A dedicated root Secrets store is excluded from ordinary local history and remote sync. Previously tracked root secret paths remain intact and opaque; Atlas never automatically deletes them. If you explicitly choose to preserve a previously tracked encrypted KDBX sync, only that existing opaque file with verified format framing is eligible; Atlas never unlocks it, reads its secret records, or adds new secret paths. A prior encrypted-sync preference requires an explicit new decision before migration. Ordinary notes and assets can still contain sensitive data. Do not place credentials in ordinary notes; built-in checks are best-effort, not secret management. Local Git auto-commits use an explicit file allowlist when the vault itself is a Git root on main. Remote sync requires the explicit local preference, a verified private GitHub identity pinned by repository ID and an audited fast-forward, without a general backup or secret-management guarantee.
 
 ## Try a fictional example
 
@@ -31,6 +31,23 @@ python tools/create_demo.py --destination .\.local\demo
 ```
 
 The example contains fabricated projects and observations. Never use a real private vault as a repository fixture or screenshot. Copy demo data to a separate folder before initializing Git for history; the app checks that the Git root is exactly that vault.
+
+## Optional Git synchronization
+
+The footer Git status opens a local settings modal. Confirm the existing repository and explicitly select whether the already-tracked encrypted file remains local or retains opaque ciphertext synchronization. Atlas uses the installed Git for Windows and GitHub CLI, with their existing authorization; it does not ask for, retrieve, or save credentials. Consent means automatic background push of permitted notes, attachments, and audited outgoing history; collaborators with access can read them. The secret check is best-effort. Existing remote history is not removed when disabling. An active operation must finish before a disable is applied. A changed origin, unknown repository visibility, divergent remote, excluded staged paths, or an unaudited outgoing path pauses sync and preserves local ordinary note history. Remote writes are pinned to the exact confirmed HTTPS URL and audited commit; fetch/tracking-ref changes remain manual Git operations. Git replacement objects, shallow/alternate object stores, active filters, reparse-path aliases and custom local transport configuration are unsupported. Historical Git data and the vault must be trusted. Extra tags and submodule refs are never automatically pushed. An opted-in existing ciphertext is checked for format framing only, not password/authenticated integrity; changes are evaluated on ordinary watched file events, startup or manual sync, not by monitoring the dedicated secret directory.
+
+Read-only compatibility check (does not access remote or encrypted contents):
+```powershell
+.\nyades-atlas.exe --sync-compatibility --vault <vault-path>
+```
+Use the app settings or explicitly choose one of `local-only` / `preserve-existing-ciphertext`:
+```powershell
+.\nyades-atlas.exe --enable-existing-private-sync owner/repo --encrypted-store local-only --vault <vault-path>
+.\nyades-atlas.exe --sync-now --vault <vault-path>
+.\nyades-atlas.exe --disable-git-sync --vault <vault-path>
+```
+
+Do not silently replace an existing private edition. First review its previous encrypted-store and sync preferences, verify the existing private remote and obtain the owner's explicit choice. Preference metadata is stored outside the vault; neither the repo URL nor chosen mode is built into releases. No credential material belongs in the portable executable or ordinary notes.
 
 ## Portable updates
 

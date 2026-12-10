@@ -74,7 +74,7 @@ fn descend(root: &Path, rel: &str, level: usize, out: &mut BTreeMap<String, Stam
         let name = ent.file_name().to_string_lossy().to_string();
         let path = format!("{rel}/{name}");
         use std::os::windows::fs::MetadataExt;
-        let m = ent.metadata().map_err(|e| e.to_string())?;
+        let m = fs::symlink_metadata(ent.path()).map_err(|e| e.to_string())?;
         if name.starts_with('.')
             || m.file_attributes() & 0x400 != 0
             || ft.is_symlink()
@@ -130,8 +130,14 @@ fn descend(root: &Path, rel: &str, level: usize, out: &mut BTreeMap<String, Stam
 pub fn scan(root: &Path) -> Result<BTreeMap<String, Stamp>> {
     let mut out = BTreeMap::new();
     for rel in ["Notes", "Maps", "Sources", "Graph", "Assets", "Workbench"] {
-        if root.join(rel).is_dir() {
-            descend(root, rel, 0, &mut out)?
+        match fs::symlink_metadata(root.join(rel)){
+            Ok(m)=>{
+                use std::os::windows::fs::MetadataExt;
+                if m.file_attributes()&0x400!=0||m.file_type().is_symlink(){return Err(format!("Reparse vault lane refused: {rel}"))}
+                if m.is_dir(){crate::vault::ordinary_path(root,rel,false)?;descend(root,rel,0,&mut out)?;}
+            },
+            Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
+            Err(e)=>return Err(e.to_string())
         }
     }
     Ok(out)

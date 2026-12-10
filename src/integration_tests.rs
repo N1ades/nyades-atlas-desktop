@@ -456,3 +456,89 @@ fn private_files_are_never_auto_staged() {
     assert!(!tracked.contains("Secrets/"));
     assert!(p.join("Secrets/vault.kdbx").is_file());
 }
+
+fn compat_git(root:&Path,args:&[&str])->String{
+    use std::os::windows::process::CommandExt;
+    let out=std::process::Command::new("git").current_dir(root).creation_flags(0x08000000).args(args).output().unwrap();
+    assert!(out.status.success(),"synthetic git {} failed",args[0]);String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+fn compat_init_tracked_cipher(p:&Path){
+    init(p);fs::create_dir(p.join("Secrets")).unwrap();
+    fs::write(p.join("Secrets/vault.kdbx"),b"fictional opaque frame, not an actual encrypted database A").unwrap();
+    fs::write(p.join("Secrets/README.md"),b"fictional store instructions").unwrap();
+    compat_git(p,&["init","-b","main"]);
+    compat_git(p,&["add","--","Graph/layout.json","Graph/edges.json","Notes/test-note.md","Secrets/vault.kdbx","Secrets/README.md"]);
+    compat_git(p,&["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-m","Synthetic initial"]);
+}
+#[test]
+fn compatibility_default_local_history_preserves_existing_opaque_tracked_store(){
+    let f=Fixture::new();let p=&f.0;compat_init_tracked_cipher(p);
+    let prior=compat_git(p,&["rev-parse","HEAD"]);
+    fs::write(p.join("Secrets/vault.kdbx"),b"fictional opaque changed frame B").unwrap();
+    fs::write(p.join("Notes/test-note.md"),format!("{ONE}\n\nOrdinary fictional revision")).unwrap();
+    let snap=vault::read_vault(p).unwrap();
+    let saved=git_history::commit(p,&snap["graph"]);
+    assert!(saved.is_ok(),"ordinary note history must work with an existing excluded opaque store: {:?}",saved.err());
+    assert_ne!(compat_git(p,&["rev-parse","HEAD"]),prior);
+    assert_eq!(compat_git(p,&["diff","--name-only","HEAD^","HEAD"]),"Notes/test-note.md");
+    assert_eq!(fs::read(p.join("Secrets/vault.kdbx")).unwrap(),b"fictional opaque changed frame B");
+    assert!(compat_git(p,&["status","--porcelain","--","Secrets/vault.kdbx"]).contains("Secrets/vault.kdbx"));
+}
+
+#[test]
+fn compatibility_active_filter_attributes_pause_ordinary_automatic_history(){
+    let f=Fixture::new();let p=&f.0;compat_init_tracked_cipher(p);
+    let before=compat_git(p,&["rev-parse","HEAD"]);
+    fs::write(p.join(".gitattributes"),"Notes/*.md filter=fictional-unsupported\n").unwrap();
+    fs::write(p.join("Notes/test-note.md"),format!("{ONE}\nOrdinary fixture revision.")).unwrap();
+    let snap=vault::read_vault(p).unwrap();
+    let err=git_history::commit(p,&snap["graph"]).unwrap_err();
+    assert!(err.contains("external filters"));
+    assert_eq!(compat_git(p,&["rev-parse","HEAD"]),before);
+    assert!(compat_git(p,&["diff","--cached","--name-only"]).is_empty());
+    assert!(vault::ordinary_path(p,"Notes/test-note.md",false).is_ok());
+    assert!(vault::ordinary_path(p,"Notes/missing.md",true).is_ok());
+    assert!(vault::ordinary_path(p,"../outside.md",true).is_err());
+    assert!(git_history::validate_git_storage(p).is_ok());
+}
+#[test]
+fn compatibility_staged_excluded_store_blocks_automatic_commit_without_reset(){
+    let f=Fixture::new();let p=&f.0;compat_init_tracked_cipher(p);
+    let prior=compat_git(p,&["rev-parse","HEAD"]);
+    fs::write(p.join("Secrets/vault.kdbx"),b"fictional staged opaque frame C").unwrap();
+    compat_git(p,&["add","--","Secrets/vault.kdbx"]);
+    fs::write(p.join("Notes/test-note.md"),format!("{ONE}\n\nOrdinary fictional revision")).unwrap();
+    let snap=vault::read_vault(p).unwrap();
+    assert!(git_history::commit(p,&snap["graph"]).is_err());
+    assert_eq!(compat_git(p,&["rev-parse","HEAD"]),prior);
+    assert_eq!(compat_git(p,&["diff","--cached","--name-only"]),"Secrets/vault.kdbx");
+    assert_eq!(fs::read(p.join("Secrets/vault.kdbx")).unwrap(),b"fictional staged opaque frame C");
+}
+
+#[test]
+fn compatibility_explicit_preserve_commits_only_existing_valid_opaque_ciphertext(){
+    let f=Fixture::new();let p=&f.0;compat_init_tracked_cipher(p);
+    let first=ciphertext::synthetic_fixture();fs::write(p.join(ciphertext::DATABASE),&first).unwrap();
+    compat_git(p,&["add","--",ciphertext::DATABASE]);compat_git(p,&["-c","user.name=Fixture","-c","user.email=fixture@example.invalid","commit","-m","Existing fictional framing"]);
+    let mut next=first.clone();let pos=next.len()-68;next[pos]^=1;assert!(ciphertext::verify_blob(&next).is_ok());
+    fs::write(p.join(ciphertext::DATABASE),&next).unwrap();
+    fs::write(p.join("Secrets/other-fixture.txt"),"Never stage this synthetic path").unwrap();
+    fs::write(p.join("Notes/test-note.md"),format!("{ONE}\n\nOrdinary fictional revision")).unwrap();
+    let snap=vault::read_vault(p).unwrap();
+    assert!(git_history::commit_with_mode(p,&snap["graph"],sync_compat::EncryptedMode::PreserveExistingCiphertext).is_ok());
+    let changed=compat_git(p,&["diff","--name-only","HEAD^","HEAD"]);
+    assert!(changed.contains(ciphertext::DATABASE));assert!(changed.contains("Notes/test-note.md"));assert!(!changed.contains("other-fixture"));
+    assert_eq!(fs::read(p.join(ciphertext::DATABASE)).unwrap(),next);
+    assert!(compat_git(p,&["status","--porcelain","--","Secrets/other-fixture.txt"]).contains("??"));
+}
+
+#[test]
+fn compatibility_explicit_mode_never_stages_missing_or_invalid_ciphertext(){
+    let f=Fixture::new();let p=&f.0;compat_init_tracked_cipher(p);
+    let prev=compat_git(p,&["rev-parse","HEAD"]);
+    fs::write(p.join(ciphertext::DATABASE),b"fictional invalid frame").unwrap();
+    let snap=vault::read_vault(p).unwrap();
+    assert!(git_history::commit_with_mode(p,&snap["graph"],sync_compat::EncryptedMode::PreserveExistingCiphertext).is_err());
+    assert_eq!(compat_git(p,&["rev-parse","HEAD"]),prev);
+    assert!(compat_git(p,&["diff","--cached","--name-only"]).is_empty());
+}
