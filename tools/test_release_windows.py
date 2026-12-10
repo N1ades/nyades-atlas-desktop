@@ -51,5 +51,13 @@ class ReleaseTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 r.ensure_newer([[older],[{"tag_name":tag,"draft":False,"prerelease":False}]],"v0.2.0")
 
+    def test_draft_id_from_authenticated_paginated_list(self):
+        draft={"id":123,"tag_name":"v0.2.1","draft":True,"prerelease":False}
+        self.assertIsNone(r.exact_draft_id([[]],"v0.2.1"))
+        self.assertEqual(r.exact_draft_id([[],[draft]],"v0.2.1"),123)
+        for invalid in ([draft,draft],[{**draft,"draft":False}],[{**draft,"id":"123"}]):
+            with self.assertRaises(ValueError):
+                r.exact_draft_id([invalid],"v0.2.1")
+
 if __name__ == "__main__":
     unittest.main()

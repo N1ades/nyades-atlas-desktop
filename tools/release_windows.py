@@ -40,7 +40,9 @@ def prepare(source, destination, tag):
     shutil.copyfile(executable, destination / EXE)
     with zipfile.ZipFile(destination / NOTICES, "x", compression=zipfile.ZIP_DEFLATED) as archive:
         for name in ("nyades-atlas.exe", "LICENSE", "THIRD-PARTY-NOTICES.txt"):
-            archive.write(source / name, arcname=name)
+            info=zipfile.ZipInfo(name,date_time=(2026,1,1,0,0,0))
+            info.compress_type=zipfile.ZIP_DEFLATED
+            archive.writestr(info,(source/name).read_bytes())
     (destination / SUMS).write_text("".join(f"{digest(destination / name)}  {name}\n" for name in (EXE, NOTICES)), encoding="ascii")
 
 
@@ -72,6 +74,16 @@ def ensure_newer(pages, tag):
 def remote_releases(tag):
     pages = json.loads(subprocess.check_output(["gh", "api", "--paginate", "--slurp", f"repos/{REPO}/releases?per_page=100"]))
     ensure_newer(pages,tag)
+    return pages
+
+
+def exact_draft_id(pages,tag):
+    same=[r for page in pages for r in page if r["tag_name"]==tag]
+    if not same:
+        return None
+    if len(same)!=1 or same[0]["draft"] is not True or same[0]["prerelease"] is not False or type(same[0]["id"]) is not int or same[0]["id"]<=0:
+        raise ValueError("Existing release is not the unique expected stable draft")
+    return same[0]["id"]
 
 
 def publish(destination, tag):
@@ -81,10 +93,15 @@ def publish(destination, tag):
     destination = Path(destination).resolve()
     if sorted(p.name for p in destination.iterdir()) != sorted(FILES):
         raise ValueError("Prepared release folder has unexpected files")
-    remote_releases(tag)
+    release_id=exact_draft_id(remote_releases(tag),tag)
     # No artifact execution in this contents:write job. No clobber or overwrite.
-    subprocess.run(["gh", "release", "create", tag, *map(str, (destination / name for name in FILES)), "--draft", "--verify-tag", "--generate-notes", "--repo", REPO], check=True)
-    check = subprocess.check_output(["gh", "api", f"repos/{REPO}/releases/tags/{tag}"])
+    # Drafts are listed by the authenticated Releases endpoint, not by the published tag endpoint.
+    if release_id is None:
+        subprocess.run(["gh", "release", "create", tag, *map(str, (destination / name for name in FILES)), "--draft", "--verify-tag", "--generate-notes", "--repo", REPO], check=True)
+        release_id=exact_draft_id(remote_releases(tag),tag)
+    if release_id is None:
+        raise ValueError("New stable draft was not found")
+    check = subprocess.check_output(["gh", "api", f"repos/{REPO}/releases/{release_id}"])
     verify_assets(json.loads(check), destination, tag)
     remote_releases(tag)
     subprocess.run(["gh", "release", "edit", tag, "--draft=false", "--latest", "--repo", REPO], check=True)

@@ -174,3 +174,12 @@ button:hover{background:var(--theme-hover)}button:focus-visible,a:focus-visible,
 .stage .card.sel .cardName{color:var(--theme-ink-selected)}
 .projectOverviewRow[aria-current=true]:hover .projectRowTitle::after{color:var(--theme-muted-hover)}
 .stage.overview .regLabel:hover strong,.stage .regLabel:hover strong{color:var(--theme-accent-on-canvas)}
+
+/* The fixed-size card remains in the original DOM/tab order; Chromium can skip offscreen descendant layout and paint. */
+.stage .card,.stage .mapCard{content-visibility:auto;contain-intrinsic-size:292px 165px}
+.stage.hide-zero-chrome .cardTop,.stage.hide-zero-chrome .cardBottom{display:none}
+.stage.hide-zero-body .card .summary,.stage.hide-zero-body .card .noteThumb{display:none}
+
+/* Inverse scale and clamped label widths use one camera token write, not one style mutation per group. */
+.stage .regLabel{width:clamp(48px,calc(var(--label-span,160px) * var(--camera-z,1) - 6px),240px);transform:translateY(-100%) scale(var(--label-scale,1))}
+.stage .regLabel.projectLabel{width:clamp(98px,calc(var(--label-span,160px) * var(--camera-z,1)),240px)}

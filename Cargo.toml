@@ -1,6 +1,6 @@
 [package]
 name = "nyades-atlas"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Local Markdown project and knowledge canvas"
 license = "MIT"
