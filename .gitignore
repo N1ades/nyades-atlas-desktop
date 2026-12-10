@@ -1,0 +1,12 @@
+/target/
+**/__pycache__/
+*.pyc
+*.log
+/.local/
+/ReleaseBackups/
+/Secrets/
+*.kdbx
+*.exe
+*.zip
+/gen/
+/dist/

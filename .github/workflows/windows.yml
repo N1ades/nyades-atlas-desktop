@@ -1,0 +1,51 @@
+name: Windows CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+      - name: Install tested Rust toolchain
+        run: rustup toolchain install 1.98.1 --profile minimal
+      - name: Rust tests
+        run: cargo +1.98.1 test --locked
+      - name: Frontend tests
+        run: node --test tools/tests.cjs tools/file-event-dedupe.test.cjs tools/obsolete-blocker.test.cjs
+      - name: Vault tools tests
+        run: python -m unittest discover -s tools -p "test_*.py"
+      - name: Build Windows executable
+        run: cargo +1.98.1 build --release --locked
+      - name: Validate synthetic demo
+        shell: pwsh
+        run: |
+          python tools/create_demo.py --destination "$env:RUNNER_TEMP/nyades-atlas-demo"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python tools/atlas.py --vault "$env:RUNNER_TEMP/nyades-atlas-demo" validate
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $process = Start-Process -FilePath "target/release/nyades-atlas.exe" -ArgumentList '--check','--vault',"`"$env:RUNNER_TEMP/nyades-atlas-demo`"" -Wait -PassThru -WindowStyle Hidden
+          if ($process.ExitCode -ne 0) { exit $process.ExitCode }
+      - name: Package executable and dependency notices
+        run: python tools/package_windows.py --exe target/release/nyades-atlas.exe --destination "${{ runner.temp }}/nyades-atlas-dist" --toolchain 1.98.1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Nyades-Atlas-Windows-x64
+          path: ${{ runner.temp }}/nyades-atlas-dist/
+          if-no-files-found: error
+          retention-days: 14

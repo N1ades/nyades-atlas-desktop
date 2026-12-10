@@ -1,0 +1,469 @@
+#![windows_subsystem = "windows"]
+mod attachment;
+mod files;
+mod git_history;
+mod vault;
+mod watch;
+use serde_json::{Value, json};
+use std::{path::PathBuf, sync::Mutex, thread};
+use tauri::{
+    Emitter, Manager, WebviewWindowBuilder,
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+};
+struct Data {
+    history: Mutex<git_history::History>,
+    ledger: Mutex<files::Log>,
+    root: Result<PathBuf, String>,
+    watcher: Mutex<String>,
+    resume: Mutex<Value>,
+}
+#[tauri::command]
+fn snapshot(state: tauri::State<'_, Data>) -> Result<Value, String> {
+    let root = state.root.as_ref().map_err(Clone::clone)?;
+    let mut s = vault::read_vault(root)?;
+    s["watcher"] = json!(*state.watcher.lock().map_err(|_| "State")?);
+    s["fileEvents"] = json!(state.ledger.lock().map_err(|_| "State")?.events);
+    {
+        let h = state.history.lock().map_err(|_| "history")?;
+        s["history"] = h.recent();
+        s["gitStatus"] = json!(h.status);
+    }
+    Ok(s)
+}
+#[tauri::command]
+fn get_note(state: tauri::State<'_, Data>, relative: String) -> Result<vault::Detail, String> {
+    vault::detail(state.root.as_ref().map_err(Clone::clone)?, &relative)
+}
+#[tauri::command]
+fn copy_reference(
+    state: tauri::State<'_, Data>,
+    relative: String,
+    id: String,
+    mode: String,
+) -> Result<(), String> {
+    let d = vault::detail(state.root.as_ref().map_err(Clone::clone)?, &relative)?;
+    if id.is_empty()
+        || id.len() > 128
+        || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        || PathBuf::from(&relative)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            != Some(id.as_str())
+    {
+        return Err("Путь не соответствует ID карточки".into());
+    }
+    let v = match mode.as_str() {
+        "path" => d.path,
+        "id" => id,
+        "uri" => d.uri,
+        "context" => format!("Atlas: {id}\n{}\n{}", d.path, d.uri),
+        _ => return Err("Неизвестный формат ссылки".into()),
+    };
+    arboard::Clipboard::new()
+        .map_err(|e| e.to_string())?
+        .set_text(v)
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+fn resume(state: tauri::State<'_, Data>) -> Value {
+    state.resume.lock().map(|x| x.clone()).unwrap_or_default()
+}
+#[tauri::command]
+fn to_tray(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, Data>,
+    location: Value,
+) -> Result<(), String> {
+    if location.to_string().len() < 2048 {
+        if let Ok(mut r) = state.resume.lock() {
+            *r = location
+        }
+    }
+    if let Some(w) = app.get_webview_window("main") {
+        w.destroy().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+#[tauri::command]
+fn quit(app: tauri::AppHandle) {
+    app.exit(0)
+}
+#[tauri::command]
+fn chrome(app: tauri::AppHandle, bg: u32, edge: u32) {
+    use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
+    let Some(hwnd) = app.get_webview_window("main").and_then(|w| w.hwnd().ok()) else {
+        return;
+    };
+    let bgr = |v: u32| ((v & 255) << 16) | (v & 0xff00) | ((v >> 16) & 255);
+    let dark = ((bg >> 16) * 299 + ((bg >> 8) & 255) * 587 + (bg & 255) * 114 < 128000) as u32;
+    for (attr, v) in [(20, dark), (33, 1), (34, bgr(edge)), (35, bgr(bg))] {
+        unsafe {
+            DwmSetWindowAttribute(hwnd.0 as _, attr, &v as *const u32 as _, 4);
+        }
+    }
+}
+fn show(app: &tauri::AppHandle) -> tauri::Result<()> {
+    if let Some(w) = app.get_webview_window("main") {
+        w.show()?;
+        w.unminimize()?;
+        return w.set_focus();
+    }
+    let cfg = app
+        .config()
+        .app
+        .windows
+        .first()
+        .expect("bundled window config");
+    WebviewWindowBuilder::from_config(app, cfg)?
+        .on_navigation(|u| {
+            matches!(
+                (u.scheme(), u.host_str()),
+                ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost"))
+            )
+        })
+        .build()?;
+    Ok(())
+}
+fn card_arg(args: &[String]) -> Result<Option<String>, String> {
+    let mut it = args.iter();
+    let mut found = None;
+    while let Some(a) = it.next() {
+        if a == "--open-card" || a == "--check-open-card" {
+            if found.is_some() {
+                return Err("Укажи только одну карточку".into());
+            }
+            let p = it.next().ok_or("Не указан путь к карточке")?;
+            if !git_history::card(p) {
+                return Err("Нужен относительный Markdown-путь внутри Atlas".into());
+            }
+            found = Some(p.clone())
+        }
+    }
+    Ok(found)
+}
+fn requested_card(
+    root: &Result<PathBuf, String>,
+    args: &[String],
+) -> Result<Option<String>, String> {
+    let Some(p) = card_arg(args)? else {
+        return Ok(None);
+    };
+    let r = root.as_ref().map_err(Clone::clone)?;
+    vault::detail(r, &p)?;
+    Ok(Some(p))
+}
+fn location_for_card(p: &str) -> Value {
+    json!({"view":"atlas","openPath":p})
+}
+fn open_requested(app: &tauri::AppHandle, args: &[String]) {
+    let state = app.state::<Data>();
+    let request = requested_card(&state.root, args);
+    if let Ok(Some(p)) = &request {
+        if let Ok(mut slot) = state.resume.lock() {
+            *slot = location_for_card(p)
+        }
+    }
+    if request.is_err() {
+        return;
+    }
+    let was_open = app.get_webview_window("main").is_some();
+    if show(app).is_ok() && was_open {
+        if let Ok(Some(p)) = request {
+            let _ = app.emit_to("main", "atlas-open-card", p);
+        }
+    }
+}
+fn main() {
+    unsafe {
+        use windows_sys::Win32::UI::HiDpi::*;
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+    let args = std::env::args().collect::<Vec<_>>();
+    if args.iter().any(|a| a == "--check-open-card") {
+        let result = (|| -> Result<String, String> {
+            let r = vault::locate();
+            let p = requested_card(&r, &args)?.ok_or("Не указан путь")?;
+            let graph = vault::read_vault(r.as_ref().map_err(Clone::clone)?)?;
+            let item = graph["graph"]["notes"]
+                .as_array()
+                .and_then(|a| a.iter().find(|n| n["path"] == p))
+                .ok_or("Карточка не найдена в актуальном холсте")?;
+            Ok(format!("open-card valid: {} ({})", p, item["id"]))
+        })();
+        match result {
+            Ok(v) => println!("{v}"),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2)
+            }
+        }
+        return;
+    }
+    // Support diagnostics without creating a window, using the same snapshot reader as the UI.
+    if std::env::args().any(|a| a == "--check") {
+        let r = vault::locate().and_then(|r| vault::read_vault(&r));
+        match r {
+            Ok(s) => {
+                println!(
+                    "notes={} projects={} events={}",
+                    s["graph"]["notes"].as_array().unwrap().len(),
+                    s["tracker"]["projects"].as_object().map_or(0, |x| x.len()),
+                    s["events"].as_array().unwrap().len()
+                );
+                return;
+            }
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(2)
+            }
+        }
+    }
+    let root = vault::locate();
+    let initial = requested_card(&root, &args)
+        .ok()
+        .flatten()
+        .map(|p| location_for_card(&p))
+        .unwrap_or(Value::Null);
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _| {
+            open_requested(app, &args);
+        }))
+        .manage(Data {
+            history: Mutex::new(git_history::History::default()),
+            ledger: Mutex::new(files::Log::default()),
+            root,
+            watcher: Mutex::new("не запущено".into()),
+            resume: Mutex::new(initial),
+        })
+        .invoke_handler(tauri::generate_handler![
+            snapshot,
+            history_list,
+            history_preview,
+            history_restore,
+            get_note,
+            copy_reference,
+            copy_source_url,
+            copy_attachment,
+            view_attachment,
+            thumbnail,
+            attach_file,
+            resume,
+            to_tray,
+            quit,
+            chrome
+        ])
+        .setup(|app| {
+            let open = MenuItem::with_id(app, "open", "Открыть Atlas", true, None::<&str>)?;
+            let quit = MenuItem::with_id(app, "quit", "Выйти из Atlas", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open, &quit])?;
+            let mut tray = TrayIconBuilder::with_id("atlas")
+                .tooltip("Nyades Atlas · проекты и события")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "open" => {
+                        let _ = show(app);
+                    }
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|t, e| {
+                    if matches!(
+                        e,
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        }
+                    ) {
+                        let _ = show(t.app_handle());
+                    }
+                });
+            if let Some(icon) = app.default_window_icon() {
+                tray = tray.icon(icon.clone())
+            }
+            let _tray = tray.build(app)?;
+            let state = app.state::<Data>();
+            if let Ok(root) = &state.root {
+                let mut lock = state.ledger.lock().unwrap();
+                let cache = files::cache_path(root);
+                let restored = cache.as_deref().and_then(files::load);
+                let first = restored.is_none();
+                *lock = restored.unwrap_or_default();
+                if let Ok(scan) = files::scan(root) {
+                    if files::delta(&mut lock, scan, first, true, files::clock()) {
+                        if let Some(c) = &cache {
+                            let _ = files::save(c, &lock);
+                        }
+                    }
+                }
+                drop(lock);
+                *state.history.lock().unwrap() = git_history::History::open(root);
+                match watch::start(root) {
+                    Ok(rx) => {
+                        *state.watcher.lock().unwrap() = "live".into();
+                        let h = app.handle().clone();
+                        thread::spawn(move || {
+                            let d = h.state::<Data>();
+                            if let Ok(root) = &d.root {
+                                sync_history(&d.history, root);
+                            }
+                            let _ = h.emit("atlas-change", ());
+                            for msg in rx {
+                                let d = h.state::<Data>();
+                                if let Err(err) = msg {
+                                    if let Ok(mut w) = d.watcher.lock() {
+                                        *w = err
+                                    }
+                                } else if let Ok(root) = &d.root {
+                                    match files::scan(root) {
+                                        Ok(scan) => {
+                                            if let Ok(mut l) = d.ledger.lock() {
+                                                if files::delta(
+                                                    &mut l,
+                                                    scan,
+                                                    false,
+                                                    false,
+                                                    files::clock(),
+                                                ) {
+                                                    if let Some(c) = &cache {
+                                                        if let Err(e) = files::save(c, &l) {
+                                                            if let Ok(mut w) = d.watcher.lock() {
+                                                                *w = format!("Журнал в памяти: {e}")
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        Err(e) => {
+                                            if let Ok(mut w) = d.watcher.lock() {
+                                                *w = e
+                                            }
+                                        }
+                                    }
+                                }
+                                if let Ok(root) = &d.root {
+                                    sync_history(&d.history, root);
+                                }
+                                let _ = h.emit("atlas-change", ());
+                            }
+                        });
+                    }
+                    Err(e) => *state.watcher.lock().unwrap() = e,
+                }
+            }
+            if !std::env::args().any(|a| a == "--background") {
+                show(app.handle())?;
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("Atlas startup failed");
+    app.run(|_, event| {
+        if let tauri::RunEvent::ExitRequested {
+            code: None, api, ..
+        } = event
+        {
+            api.prevent_exit()
+        }
+    });
+}
+
+#[tauri::command]
+fn copy_attachment(state: tauri::State<'_, Data>, target: String) -> Result<(), String> {
+    let p = attachment::input(state.root.as_ref().map_err(Clone::clone)?, &target)?;
+    arboard::Clipboard::new()
+        .map_err(|e| e.to_string())?
+        .set_text(vault::shell_path(&p))
+        .map_err(|e| e.to_string())
+}
+#[tauri::command]
+async fn view_attachment(state: tauri::State<'_, Data>, target: String) -> Result<Value, String> {
+    let p = state.root.clone()?;
+    tauri::async_runtime::spawn_blocking(move || attachment::view(&p, &target))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn thumbnail(state: tauri::State<'_, Data>, target: String) -> Result<String, String> {
+    let p = state.root.clone()?;
+    tauri::async_runtime::spawn_blocking(move || attachment::thumb(&p, &target))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn attach_file(
+    state: tauri::State<'_, Data>,
+    relative: String,
+    id: String,
+    name: String,
+    encoded: String,
+) -> Result<String, String> {
+    let p = state.root.clone()?;
+    tauri::async_runtime::spawn_blocking(move || {
+        attachment::attach(&p, &relative, &id, &name, &encoded)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+fn copy_source_url(url: String) -> Result<(), String> {
+    if url.len() > 6000
+        || url.contains(['\n', '\r', '\0'])
+        || !(url.starts_with("https://") || url.starts_with("http://"))
+    {
+        return Err("Нужна обычная ссылка HTTP(S)".into());
+    }
+    arboard::Clipboard::new()
+        .map_err(|e| e.to_string())?
+        .set_text(url)
+        .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod integration_tests;
+#[tauri::command]
+fn history_list(
+    state: tauri::State<'_, Data>,
+    file: String,
+) -> Result<Vec<git_history::Item>, String> {
+    state.history.lock().map_err(|_| "History")?.entries(&file)
+}
+#[tauri::command]
+fn history_preview(
+    state: tauri::State<'_, Data>,
+    file: String,
+    commit: String,
+) -> Result<Value, String> {
+    git_history::preview(
+        state.root.as_ref().map_err(Clone::clone)?,
+        &*state.history.lock().map_err(|_| "History")?,
+        &file,
+        &commit,
+    )
+}
+#[tauri::command]
+fn history_restore(
+    state: tauri::State<'_, Data>,
+    file: String,
+    commit: String,
+) -> Result<(), String> {
+    git_history::restore(
+        state.root.as_ref().map_err(Clone::clone)?,
+        &*state.history.lock().map_err(|_| "History")?,
+        &file,
+        &commit,
+    )
+}
+
+fn sync_history(history: &Mutex<git_history::History>, root: &std::path::Path) {
+    let Ok(mut copy) = history.lock().map(|h| h.clone()) else {
+        return;
+    };
+    copy.sync(root);
+    if let Ok(mut h) = history.lock() {
+        *h = copy;
+    }
+}

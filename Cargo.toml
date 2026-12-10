@@ -1,0 +1,28 @@
+[package]
+name = "nyades-atlas"
+version = "0.1.0"
+edition = "2024"
+description = "Local Markdown project and knowledge canvas"
+license = "MIT"
+repository = "https://github.com/N1ades/nyades-atlas-desktop"
+[build-dependencies]
+tauri-build = { version = "=2.7.1", features = [] }
+[dependencies]
+tauri = { version = "=2.12.2", features = ["tray-icon"] }
+tauri-plugin-single-instance = "=2.5.2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+image = { version = "=0.25.9", default-features = false, features = ["png","jpeg","gif","webp"] }
+scraper = "=0.22.0"
+sha2 = "0.10"
+regex = "1"
+base64 = "0.22"
+arboard = { version = "3", default-features = false }
+windows-sys = { version = "0.61", features=["Win32_Foundation","Win32_Storage_FileSystem","Win32_System_Threading","Win32_Graphics_Dwm","Win32_UI_HiDpi"] }
+[profile.release]
+opt-level = "s"
+lto = "thin"
+strip = true
+[profile.dev]
+debug = 0
+incremental = false
