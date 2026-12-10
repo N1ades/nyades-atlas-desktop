@@ -1,0 +1,8 @@
+'use strict';
+const {test}=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),path=require('node:path');
+const R=require('../ui/renderer-preference.js');
+const memory=(initial)=>{const m=new Map(initial?[['atlas.renderer.v1',initial]]:[]);return {getItem:k=>m.get(k)??null,setItem:(k,v)=>m.set(k,v)}};
+test('GPU is the default; explicit DOM preference survives reload',()=>{const s=memory();assert.equal(R.read(s),'gpu');R.write('dom',s);assert.equal(R.read(s),'dom');R.write('gpu',s);assert.equal(R.read(s),'gpu')});
+test('unsupported research renderers never become a public preference',()=>{const s=memory('motion');assert.equal(R.read(s),'gpu');assert.throws(()=>R.write('surface',s),RangeError);assert.equal(R.read(s),'gpu')});
+test('storage failure cannot prevent opening or switching Atlas',()=>{const s={getItem(){throw Error('storage unavailable')},setItem(){throw Error('storage unavailable')}};assert.equal(R.read(s),'gpu');assert.equal(R.write('dom',s),'dom')});
+test('public UI exposes both renderers and compatibility fallback without research URL switches',()=>{const html=fs.readFileSync(path.join(__dirname,'../ui/index.html'),'utf8'),js=fs.readFileSync(path.join(__dirname,'../ui/map.js'),'utf8');for(const id of ['rendererGpu','rendererDom','rendererStatus'])assert.match(html,new RegExp('id="'+id+'"'));assert.match(html,/renderer-preference\.js/);assert.match(html,/gpu-renderer\.js/);assert.doesNotMatch(js,/URLSearchParams\(location\.search\)\.get\('renderer'\)/);assert.match(js,/AtlasRendererPreference\.read\(\)/);assert.match(js,/function gpuFallback\(error\)/);assert.match(js,/WebGL context lost/)});

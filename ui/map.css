@@ -183,3 +183,27 @@ button:hover{background:var(--theme-hover)}button:focus-visible,a:focus-visible,
 /* Inverse scale and clamped label widths use one camera token write, not one style mutation per group. */
 .stage .regLabel{width:clamp(48px,calc(var(--label-span,160px) * var(--camera-z,1) - 6px),240px);transform:translateY(-100%) scale(var(--label-scale,1))}
 .stage .regLabel.projectLabel{width:clamp(98px,calc(var(--label-span,160px) * var(--camera-z,1)),240px)}
+
+/* Isolated GPU experiment. Existing hit targets, accessible labels, and detail views remain native DOM. */
+.gpuModeLabel{display:flex;gap:5px;align-items:center;font-size:11px;color:var(--theme-muted)}.gpuModeLabel select{max-width:124px;background:var(--theme-panel);border:1px solid var(--theme-edge);padding:5px;color:var(--theme-ink)}
+.atlasGpuCanvas{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:0;display:block}.atlasGpuCanvas[hidden]{display:none!important}
+.stage.gpu-fast,.stage.gpu-surface{background:none}.stage.gpu-fast .wires,.stage.gpu-surface .wires{visibility:hidden}
+.stage.gpu-fast .region,.stage.gpu-fast .folderRegion,.stage.gpu-surface .region,.stage.gpu-surface .folderRegion{background:transparent!important;border-color:transparent!important}
+
+
+.stage.gpu-fast .card:not(.gpu-dom-card),.stage.gpu-surface .card:not(.gpu-dom-card){background:transparent!important;border-color:transparent!important;box-shadow:none!important;outline:none!important}
+.stage.gpu-fast .card:not(.gpu-dom-card)>*{display:none!important}
+
+/* Exact hybrid: only links are GPU, native regions/cards are unmodified. */
+.stage.gpu-exact .gpuRegionLayer{z-index:0}.stage.gpu-exact .atlasGpuCanvas{z-index:1}.stage.gpu-exact #world{z-index:2}.stage.gpu-exact .controlDock,.stage.gpu-exact .minimap,.stage.gpu-exact .hint{z-index:3}.stage.gpu-exact #wires{visibility:hidden}
+
+/* GPU motion layer stays above native world only while moving/fading. Semantic layer has no paint. */
+.stage.gpu-motion-ready #world{z-index:1}.stage.gpu-motion-ready .atlasGpuCanvas{z-index:2;opacity:1;transition:opacity 100ms linear}.stage.gpu-motion-ready .controlDock,.stage.gpu-motion-ready .minimap,.stage.gpu-motion-ready .hint{z-index:3}.stage.gpu-motion-active #world{display:none;visibility:hidden;pointer-events:none}.stage.gpu-motion-active .atlasGpuCanvas{opacity:1;transition:none}.stage.gpu-motion-settling .atlasGpuCanvas{opacity:0}.gpuSemanticLayer{position:absolute;left:0;top:0;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);pointer-events:none}.gpuSemanticLayer .gpuProxy{position:absolute;left:0;top:0;width:1px;height:1px;min-width:0;min-height:0;padding:0;border:0;overflow:hidden}@media(prefers-reduced-motion:reduce){.stage.gpu-motion-ready .atlasGpuCanvas{transition:none}}
+
+/* Renderer selection is local; the document vault remains unchanged. */
+.appearanceRender{margin-top:14px;padding-top:13px;border-top:1px solid var(--theme-line)}
+.appearanceRender h3{font:600 13px/1.4 system-ui,sans-serif;margin:0 0 8px}
+.rendererChoice{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:6px}
+.rendererChoice button{min-height:36px;margin:0;padding:6px 8px;line-height:1.3;white-space:normal;text-align:center}
+.rendererChoice button[aria-pressed=true]{background:var(--theme-selected);color:var(--theme-ink-selected);border-color:var(--theme-accent)}
+.appearanceRender p{font:12px/1.45 system-ui,sans-serif;color:var(--theme-muted);margin:8px 0 0}

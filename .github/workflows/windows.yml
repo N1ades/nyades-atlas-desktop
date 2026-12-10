@@ -37,7 +37,7 @@ jobs:
       - name: Rust tests
         run: cargo +1.98.1 test --locked
       - name: Frontend tests
-        run: node --test tools/tests.cjs tools/file-event-dedupe.test.cjs tools/obsolete-blocker.test.cjs tools/theme.test.cjs tools/updater.test.cjs tools/sync.test.cjs
+        run: node --test tools/tests.cjs tools/file-event-dedupe.test.cjs tools/obsolete-blocker.test.cjs tools/theme.test.cjs tools/updater.test.cjs tools/sync.test.cjs tools/renderer.test.cjs
       - name: Vault tools tests
         run: python -m unittest discover -s tools -p "test_*.py"
       - name: Build Windows executable

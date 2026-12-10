@@ -8,6 +8,7 @@ A Windows desktop workspace for project knowledge, evidence, and agent coordinat
 - File activity and local Git history, including version inspection and non-overwriting restore.
 - Attach images and static HTML mockups; open and copy card paths for collaboration.
 - Background tray app; close the window to keep file watching.
+- GPU-backed canvas rendering is enabled by default without removing graph cards. The Theme panel offers GPU and DOM compatibility modes; Atlas remembers the explicit choice locally and falls back to DOM if WebGL2 is unavailable or lost. GPU text and line rasterization can differ slightly from DOM; active cards and attachment previews retain their native presentation.
 - Seven appearance presets (Dark, Light, Violet, Rose, Ocean, Forest, Custom), with neutral Dark as default. The title-bar Theme control includes Hue Shift for decorative accents and collection colors, independent reset, and saved preferences. Semantic states retain their own hue and contrast.
 
 Hover a status in the legend to preview that status without filtering or moving the canvas.
