@@ -55,3 +55,28 @@ test('a custom request status and a literal workaround word remain independently
     const old=AtlasStream.cardStatus(row('legacy',0,'request','requested'),[]);
     assert.equal(old.tone,'request');
 });
+
+test('a linked active workaround keeps its unresolved blocker as the project cover',()=>{
+    const root=row('root',0,'project','recorded'),gate=row('required-gate',1,'blocker','blocked');
+    const attempt=row('workaround-note',2,'work','active',['tracker/workaround-for/required-gate']);
+    const notes=[root,gate,attempt];
+    const cover=AtlasStream.cardStatus(root,notes);
+    assert.equal(cover.category,'blocked'); assert.equal(cover.symbol,'!');
+    assert.ok(cover.workaround); assert.equal(cover.workaroundNote,attempt);
+    assert.equal(AtlasStream.projectContext(root,notes).stage,gate);
+    assert.equal(AtlasStream.cardStatus(attempt,notes).category,'active');
+    assert.equal(AtlasStream.cardStatus(gate,notes).category,'blocked');
+});
+
+test('an unrelated latest stage and an explicit proven superseder still move the cover',()=>{
+    const root=row('root',0,'project','recorded'),gate=row('required-gate',1,'blocker','blocked',['tracker/workaround']);
+    const pass=row('real-stage',2,'work','verified');
+    const attempt=row('workaround-note',3,'work','active',['tracker/workaround-for/required-gate']);
+    const proof=row('proof',4,'evidence','verified',['tracker/workaround-for/required-gate','tracker/supersedes-required-gate']);
+    assert.equal(AtlasStream.cardStatus(root,[root,gate]).symbol,'!');
+    assert.ok(AtlasStream.cardStatus(root,[root,gate]).workaround);
+    assert.equal(AtlasStream.projectContext(root,[root,gate,pass,attempt]).stage,pass);
+    assert.equal(AtlasStream.projectContext(root,[root,gate,attempt,proof]).stage,proof);
+    assert.equal(AtlasStream.cardStatus(gate,[root,gate,attempt,proof]).category,'obsolete');
+    assert.equal(AtlasStream.cardStatus(root,[root,gate,attempt,proof]).tone,'completed');
+});

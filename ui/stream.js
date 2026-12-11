@@ -66,13 +66,13 @@ function obsoleteProof(row,notes){
  }
  return selected;
 }
-function projectContext(row,notes){
+function projectContext(row,notes,links=workaroundIndex(notes)){
  const slug=trackTag(row,'project');if(!slug)return null;
  let root=null,stage=null,request=null,stageSeq=-1,requestSeq=-1;
  for(const n of notes){if(trackTag(n,'project')!==slug)continue;const type=trackTag(n,'type'),raw=trackTag(n,'seq');if(!/^\d+$/.test(raw||''))continue;const seq=Number(raw);if(!Number.isSafeInteger(seq))continue;
   if(type==='project'&&seq===0){root=n;continue}
   if(userRequest(n)){if(seq>requestSeq){requestSeq=seq;request=n}continue}
-  if(['work','evidence','artifact','blocker','next','assignment'].includes(type)&&seq>stageSeq){stageSeq=seq;stage=n}
+  if(['work','evidence','artifact','blocker','next','assignment'].includes(type)&&seq>stageSeq&&!links.openAttempts.has(n)){stageSeq=seq;stage=n}
  }
  return root?{root,stage,request}:null;
 }
@@ -81,10 +81,11 @@ function trackSequence(n){
  const seq=Number(raw);return Number.isSafeInteger(seq)?seq:null;
 }
 function workaroundIndex(notes){
- const targets=new Map(),result=new Map(),key=(slug,id)=>slug+'\0'+id;
+ const targets=new Map(),badges=new Map(),resolved=new Map(),openAttempts=new Set(),key=(slug,id)=>slug+'\0'+id;
  for(const n of notes){
   const slug=trackTag(n,'project'),raw=trackTag(n,'status'),id=n.canonicalId||n.id;
-  if(slug&&id&&(raw==='blocked'||raw==='waiting'&&trackTag(n,'type')==='blocker')){
+  const type=trackTag(n,'type');
+  if(slug&&id&&type!=='project'&&type!=='request'&&(raw==='blocked'||raw==='waiting'&&type==='blocker')){
    const k=key(slug,id);targets.set(k,targets.has(k)?null:n);
   }
  }
@@ -96,16 +97,20 @@ function workaroundIndex(notes){
    const target=targets.get(key(slug,tag.slice('tracker/workaround-for/'.length)));
    const prior=target&&trackSequence(target);
    if(prior==null||seq<=prior)continue;
-   result.set(n,n);
-   if(seq>(trackSequence(result.get(target))??-1))result.set(target,n);
+   badges.set(n,n);
+   if(seq>(trackSequence(badges.get(target))??-1))badges.set(target,n);
+   if(!resolved.has(target))resolved.set(target,!!obsoleteProof(target,notes));
+   // A work-in-progress bypass is not a new primary project stage.
+   // Explicit supersedes evidence or a new blocker can still change it.
+   if(!resolved.get(target)&&trackTag(n,'status')!=='blocked')openAttempts.add(n);
   }
  }
- return result;
+ return {badges,openAttempts};
 }
 function cardStatus(n,notes,links=workaroundIndex(notes)){
  const proof=obsoleteProof(n,notes);
- const row=trackTag(n,'type')==='project'?(projectContext(n,notes)?.stage||n):n;
- const raw=trackTag(row,'status'),linked=links.get(row);
+ const row=trackTag(n,'type')==='project'?(projectContext(n,notes,links)?.stage||n):n;
+ const raw=trackTag(row,'status'),linked=links.badges.get(row);
  const workaround=!!linked||!!row.tags?.includes('tracker/workaround');
  const workaroundNote=linked&&linked!==row?linked:null;
  const secondary={workaround,workaroundNote};
