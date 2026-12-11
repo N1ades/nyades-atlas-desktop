@@ -191,30 +191,52 @@ function drawEdges(forceGeometry=false){
 }
 
 const trackTag=AtlasStream.trackTag;
-const legendKeys=['verified','blocked','obsolete','active','waiting','user-request','recorded'];
-let legendPointer='',legendKeyboard='',legendCategories=new Map(),statusGraph=null,statusIndex=new Map();
-function categorizedStatus(raw){const category=raw==='reported-done'?'verified':legendKeys.includes(raw)?raw:'recorded';return {...AtlasStream.status(raw),category}}
-function stateOf(n){if(statusGraph!==graph){statusGraph=graph;statusIndex.clear()}if(!statusIndex.has(n.id))statusIndex.set(n.id,computeState(n));return statusIndex.get(n.id)}
-function computeState(n){
- const proof=AtlasStream.obsoleteProof(n,graph.notes);
- if(proof){const status=categorizedStatus('obsolete');return {...status,description:status.description+' Основание: '+proof.title}}
- if(AtlasStream.userRequest(n))return categorizedStatus('user-request');
- const row=trackTag(n,'type')==='project'?(AtlasStream.projectContext(n,graph.notes)?.stage||n):n;
- return categorizedStatus(trackTag(row,'status'));
+const standardLegend=[
+ ['verified','Готово / сообщено'],['blocked','Блокер'],['workaround','Обход'],['obsolete','Не актуален'],
+ ['active','В работе'],['waiting','Ожидание'],['user-request','Запрос пользователя'],['recorded','Сведения']
+];
+let legendPointer='',legendKeyboard='',legendPinned='',legendVersion='',legendCategories=new Map(),statusGraph=null,statusIndex=new Map(),workaroundLinks=new Map();
+function stateOf(n){
+ if(statusGraph!==graph){statusGraph=graph;statusIndex.clear();workaroundLinks=AtlasStream.workaroundIndex(graph.notes)}
+ if(!statusIndex.has(n.id))statusIndex.set(n.id,AtlasStream.cardStatus(n,graph.notes,workaroundLinks));
+ return statusIndex.get(n.id);
 }
-function stateMark(s,full=false){const mark=node('span','atlasState '+s.tone);mark.title=s.description;mark.setAttribute('aria-label','Статус: '+s.label);mark.setAttribute('role','img');mark.append(node('span','stateGlyph',s.symbol));if(full)mark.append(node('span','stateWord',s.label));return mark}
-const previewCategory=()=>legendPointer||legendKeyboard;
+function stateText(s){return s.label+(s.workaround?' · Обход':'')}
+function stateMark(s,full=false){
+ const mark=node('span','atlasState '+s.tone);
+ mark.title=s.description+(s.workaround?' '+AtlasStream.status('workaround').description:'');
+ mark.setAttribute('aria-label','Статус: '+stateText(s));mark.setAttribute('role','img');
+ mark.append(node('span','stateGlyph',s.symbol));if(full)mark.append(node('span','stateWord',s.label));
+ if(s.workaround){mark.append(node('span','stateGlyph workaroundGlyph','↪'));if(full)mark.append(node('span','stateWord workaroundWord','Обход'))}
+ return mark;
+}
+const previewCategory=()=>legendPointer||legendKeyboard||legendPinned;
 function applyLegendPreview(){
  const key=previewCategory();stage.classList.toggle('legend-preview',!!key);
- for(const [nid,el] of cardMap)el.classList.toggle('legend-muted',!!key&&legendCategories.get(nid)!==key);
- for(const wire of id('wires').querySelectorAll('path[data-legend-from]'))wire.classList.toggle('legend-muted',!!key&&(wire.dataset.legendFrom!==key||wire.dataset.legendTo!==key));
- for(const el of id('statusLegend').children)el.classList.toggle('legend-active',!!key&&el.dataset.status===key);paintGpu();
+ for(const [nid,el] of cardMap)el.classList.toggle('legend-muted',!AtlasStream.statusMatches(legendCategories.get(nid),key));
+ for(const wire of id('wires').querySelectorAll('path[data-legend-from]')){
+  const [a,b]=[wire.dataset.legendFromId,wire.dataset.legendToId].map(nid=>legendCategories.get(nid));
+  wire.classList.toggle('legend-muted',!AtlasStream.statusMatches(a,key)||!AtlasStream.statusMatches(b,key));
+ }
+ for(const el of id('statusLegend').querySelectorAll('button[data-status]')){
+  el.classList.toggle('legend-active',!!key&&el.dataset.status===key);
+  el.setAttribute('aria-pressed',String(el.dataset.status===legendPinned));
+ }
+ const select=id('customStatusFilter');
+ if(select)select.value=[...select.options].some(o=>o.value===legendPinned)?legendPinned:'';
+ paintGpu();
 }
-function legendWire(wire,a,b){const from=legendCategories.get(a.id)||stateOf(a).category,to=legendCategories.get(b.id)||stateOf(b).category;wire.dataset.legendFrom=from;wire.dataset.legendTo=to;const key=previewCategory();wire.classList.toggle('legend-muted',!!key&&(from!==key||to!==key))}
+function legendWire(wire,a,b){
+ const from=stateOf(a),to=stateOf(b),key=previewCategory();
+ wire.dataset.legendFrom=from.category;wire.dataset.legendTo=to.category;
+ wire.dataset.legendFromId=a.id;wire.dataset.legendToId=b.id;
+ wire.classList.toggle('legend-muted',!AtlasStream.statusMatches(from,key)||!AtlasStream.statusMatches(to,key));
+}
 function legendButton(key,label){
  const s=AtlasStream.status(key),mark=node('button','atlasState '+s.tone+' legendPreview');mark.type='button';mark.dataset.status=key;
- mark.title=s.description+' Наведите для выделения на холсте.';mark.setAttribute('aria-label',label+' — временно выделить на холсте');
+ mark.title=s.description+' Нажмите, чтобы закрепить или снять фильтр.';mark.setAttribute('aria-label',label+' — выделить на холсте');
  mark.append(node('span','stateGlyph',s.symbol),node('span','stateWord',label));
+ mark.addEventListener('click',()=>{legendPinned=legendPinned===key?'':key;applyLegendPreview()});
  mark.addEventListener('pointerenter',e=>{if(e.pointerType!=='touch'){legendPointer=key;applyLegendPreview()}});
  mark.addEventListener('pointerleave',()=>{if(legendPointer===key){legendPointer='';applyLegendPreview()}});
  mark.addEventListener('pointercancel',()=>{if(legendPointer===key){legendPointer='';applyLegendPreview()}});
@@ -222,9 +244,22 @@ function legendButton(key,label){
  mark.addEventListener('blur',()=>{if(legendKeyboard===key){legendKeyboard='';applyLegendPreview()}});
  return mark;
 }
-id('statusLegend').replaceChildren(...[
- ['verified','Готово / сообщено'],['blocked','Блокер'],['obsolete','Не актуален'],['active','В работе'],['waiting','Ожидание'],['user-request','Запрос пользователя'],['recorded','Сведения']
-].map(([key,label])=>legendButton(key,label)));
+function renderStatusLegend(){
+ const base=new Set(standardLegend.map(([k])=>k));
+ const labels=new Map([...legendCategories.values()].filter(s=>!base.has(s.category)).map(s=>[s.category,s.label]));
+ const custom=[...labels].sort((a,b)=>a[1].localeCompare(b[1],'ru')||a[0].localeCompare(b[0]));
+ const version=JSON.stringify(custom);if(version===legendVersion)return;legendVersion=version;
+ if(legendPinned&&!base.has(legendPinned)&&!labels.has(legendPinned))legendPinned='';
+ legendPointer='';legendKeyboard='';
+ const controls=standardLegend.map(([key,label])=>legendButton(key,label));
+ if(custom.length){
+  const select=node('select','customStatusFilter');select.id='customStatusFilter';select.setAttribute('aria-label','Другой статус — выделить на холсте');
+  const all=node('option','','Другой статус…');all.value='';select.append(all);
+  for(const [key,label] of custom){const opt=node('option','',label);opt.value=key;select.append(opt)}
+  select.addEventListener('change',()=>{legendPinned=select.value;applyLegendPreview()});controls.push(select);
+ }
+ id('statusLegend').replaceChildren(...controls);
+}
 window.addEventListener('blur',()=>{legendPointer='';legendKeyboard='';applyLegendPreview()});
 function trackCaption(n){
  const roles={project:'Проект',request:'Запрос',decision:'Решение',work:'Работа',evidence:'Свидетельство',artifact:'Артефакт',blocker:'Блокер',next:'Далее',assignment:'Назначение'};
@@ -246,15 +281,15 @@ function projectOverview(n,host){
 }
 
 function tagList(n,host){const {visible,metadata}=AtlasStream.splitTags(n.tags);const list=items=>{const box=node('div','badges');for(const t of items){const tag=node('button','badge','#'+t);tag.type='button';tag.onclick=()=>search(t);box.append(tag)}return box};if(visible.length)host.append(list(visible));if(metadata.length){const details=node('details','metadataTags');details.append(node('summary','','Служебные теги ('+metadata.length+')'),list(metadata));host.append(details)}}
-function drawCards(){const c=id('cards');c.replaceChildren();cardMap.clear();mountedCards.clear();mountBounds=null;orderedCards=sortPos(graph.notes);cardOrderIndex=new Map(orderedCards.map((n,i)=>[n.id,i]));const gm=groups();for(const n of orderedCards){const el=node('button','card kind-'+n.kind+(n.kind==='map'?' mapCard':'')+(selected===n.id?' sel':''));el.type='button';el.dataset.id=n.id;el.style.left=n.x+'px';el.style.top=n.y+'px';AtlasTheme.decorate(el,'--edge',gm.get(n.group)?.color||'#64705a');const health=stateOf(n);el.setAttribute('aria-label',kind[n.kind]+': '+n.title+'; статус: '+health.label);el.title=health.description;const t=node('div','cardTop');t.append(ico(kindIcon(n.kind)),node('span','',trackCaption(n)));if(n.time)t.append(node('span','time',n.time));const foot=node('div','cardBottom'),num=edgeDegree.get(n.id)||0;foot.append(ico('chain'),node('span','',String(num)+' связей'));foot.append(ageMark(n));const name=node('div','cardName');name.append(node('span','cardNameText',n.title));el.append(t,name,node('div','summary',n.summary),foot,stateMark(health));el.addEventListener('click',()=>{if(!blockClick)read(n.id)});el.addEventListener('focus',()=>{if(el.matches(':focus-visible')&&!drag&&!gpuFocusNoPan)center(n)});cardMap.set(n.id,el)}}
-function render(){if(gpuScene)gpuFallback('');legendCategories=new Map(graph.notes.map(n=>[n.id,stateOf(n).category]));renderNav();renderHeading();drawRegions();drawEdges();drawCards();applyLegendPreview();rebuildMini();apply();rebuildGpu()}
+function drawCards(){const c=id('cards');c.replaceChildren();cardMap.clear();mountedCards.clear();mountBounds=null;orderedCards=sortPos(graph.notes);cardOrderIndex=new Map(orderedCards.map((n,i)=>[n.id,i]));const gm=groups();for(const n of orderedCards){const el=node('button','card kind-'+n.kind+(n.kind==='map'?' mapCard':'')+(selected===n.id?' sel':''));el.type='button';el.dataset.id=n.id;el.style.left=n.x+'px';el.style.top=n.y+'px';AtlasTheme.decorate(el,'--edge',gm.get(n.group)?.color||'#64705a');const health=stateOf(n);el.setAttribute('aria-label',kind[n.kind]+': '+n.title+'; статус: '+stateText(health));el.title=health.description;const t=node('div','cardTop');t.append(ico(kindIcon(n.kind)),node('span','',trackCaption(n)));if(n.time)t.append(node('span','time',n.time));const foot=node('div','cardBottom'),num=edgeDegree.get(n.id)||0;foot.append(ico('chain'),node('span','',String(num)+' связей'));foot.append(ageMark(n));const name=node('div','cardName');name.append(node('span','cardNameText',n.title));el.append(t,name,node('div','summary',n.summary),foot,stateMark(health));el.addEventListener('click',()=>{if(!blockClick)read(n.id)});el.addEventListener('focus',()=>{if(el.matches(':focus-visible')&&!drag&&!gpuFocusNoPan)center(n)});cardMap.set(n.id,el)}}
+function render(){if(gpuScene)gpuFallback('');legendCategories=new Map(graph.notes.map(n=>[n.id,stateOf(n)]));renderStatusLegend();renderNav();renderHeading();drawRegions();drawEdges();drawCards();applyLegendPreview();rebuildMini();apply();rebuildGpu()}
 function closeRead(refocus=true){const old=selected;selected='';id('attach').disabled=false;id('deskCopy').disabled=false;id('reader').hidden=true;q('.main').classList.remove('has-reader');for(const el of cardMap.values())el.classList.remove('unrelated');cardMap.get(old)?.classList.remove('sel');if(old)drawEdges();if(refocus)stage.focus({preventScroll:true})}
 function noteLink(target,label){const b=node('button','link',label);b.onclick=()=>read(target,true);return b}
 function inline(s,fromPath=''){const out=document.createDocumentFragment(),regex=/(\[\[[^\]\n]+\]\]|\*\*[^*\n]+\*\*|`[^`\n]+`|\[[^\]\n]+\]\((?:https?:\/\/|\.\.\/)[^\s)]+\))/g;let cursor=0;for(const m of s.matchAll(regex)){out.append(document.createTextNode(s.slice(cursor,m.index)));const token=m[0];if(token.startsWith('[[')){let [target,label]=token.slice(2,-2).split('|');const dest=AtlasStream.resolveLink(graph.notes,target,fromPath);out.append(dest?noteLink(dest.id,label||dest.title):document.createTextNode(label||target))}else if(token.startsWith('**'))out.append(node('strong','',token.slice(2,-2)));else if(token.startsWith('`'))out.append(node('code','',token.slice(1,-1)));else{const p=token.indexOf('](');out.append(markdownLink(token.slice(1,p),token.slice(p+2,-1),fromPath))}cursor=m.index+token.length}out.append(document.createTextNode(s.slice(cursor)));return out}
 function markdownLink(label,url,path){if(/^https?:\/\//i.test(url))return safeLink(label,url);try{const decoded=decodeURIComponent(url);const parts=path.split('/').slice(0,-1);for(const x of decoded.split('/')){if(x==='..'){if(!parts.length)return document.createTextNode(label);parts.pop()}else{if(!x||x==='.'||x.includes('\\')||x.includes(':'))return document.createTextNode(label);parts.push(x)}}const rel=parts.join('/');if(!/^(?:Assets|Workbench)\/.+\.(?:jpg|jpeg|png|gif|webp|mp4|webm|json|md|txt|html|htm)$/i.test(rel))return document.createTextNode(label);const a=node('a','refLink',label);a.href='./'+parts.map(encodeURIComponent).join('/');a.target='_blank';a.rel='noopener noreferrer';return a}catch{return document.createTextNode(label)}}
 function safeLink(label,url){try{const u=new URL(url);if(!['http:','https:'].includes(u.protocol))return document.createTextNode(label);const a=node('a','refLink',label);a.href=u.href;a.target='_blank';a.rel='noopener noreferrer';return a}catch{return document.createTextNode(label)}}
 function md(text,fromPath=''){const box=node('div','markdown'),lines=text.split('\n'),cells=l=>l.trim().replace(/^\||\|$/g,'').split('|').map(v=>v.trim());let list=null;for(let i=0;i<lines.length;i++){const line=lines[i];if(!line.trim()){list=null;continue}if(/^\s*\|/.test(line)&&/^\s*\|?\s*:?-{3,}/.test(lines[i+1]||'')){list=null;const wrap=node('div','tableWrap'),table=node('table'),head=node('thead'),titles=cells(line),first=node('tr'),rows=node('tbody');titles.forEach(t=>{const c=node('th');c.scope='col';c.append(inline(t,fromPath));first.append(c)});head.append(first);table.append(head,rows);i+=2;for(;i<lines.length&&/^\s*\|/.test(lines[i]);i++){const tr=node('tr');for(const [j,t] of cells(lines[i]).entries()){const c=node('td');c.append(inline(t,fromPath));tr.append(c)}rows.append(tr)}i--;wrap.append(table);box.append(wrap);continue}const m=line.match(/^(#{1,5})\s+(.*)/),l=line.match(/^\s*(?:[-*]|\d+\.)\s+(.+)/);if(l){if(!list){list=node(/^\s*\d+\./.test(line)?'ol':'ul');box.append(list)}const li=node('li');li.append(inline(l[1],fromPath));list.append(li)}else{list=null;const el=node(m?(m[1].length<3?'h3':'h4'):'p');el.append(inline(m?m[2]:line,fromPath));box.append(el)}}return box}
-function read(nid,recenter=false){const m=seen(),n=m.get(nid);if(!n)return;id('attach').disabled=false;id('deskCopy').disabled=false;const prior=selected;cardMap.get(prior)?.classList.remove('sel');selected=nid;const r=id('reader'),b=id('readBody');r.hidden=false;q('.main').classList.add('has-reader');cardMap.get(nid)?.classList.add('sel');const linked=new Set([nid]);for(const e of graph.edges){if(e.from===nid)linked.add(e.to);if(e.to===nid)linked.add(e.from)}for(const [key,el] of cardMap)el.classList.toggle('unrelated',!linked.has(key));const moved=active!==n.group;if(moved){active=n.group;renderNav();renderHeading()}if(recenter||moved||!prior){const local=graph.notes.filter(x=>x.group===n.group&&linked.has(x.id)),a=area(local),z=bound(Math.min((stage.clientWidth-45)/(a.r-a.l),(stage.clientHeight-75)/(a.b-a.t)),.65,1.02);cam={z,x:stage.clientWidth/2-(n.x+W/2)*z,y:(stage.clientHeight-45)/2-(n.y+H/2)*z};if(local.length>1&&z*(a.r-a.l)<stage.clientWidth-20&&z*(a.b-a.t)<stage.clientHeight-55){cam.x=(stage.clientWidth-(a.r-a.l)*z)/2-a.l*z;cam.y=(stage.clientHeight-45-(a.b-a.t)*z)/2-a.t*z}apply()}else{apply()}drawEdges();b.replaceChildren();b.scrollTop=0;b.append(node('div','eyebrow',trackCaption(n)),node('h2','',n.title),stateMark(stateOf(n),true));if(n.summary)b.append(node('p','lead',n.summary));{const proof=AtlasStream.obsoleteProof(n,graph.notes);if(proof){const why=node('div','obsoleteEvidence');why.append(node('span','','Причина снятия блокера: '),noteLink(proof.id,proof.title));b.append(why)}}projectOverview(n,b);tagList(n,b);if(n.time)b.append(node('div','codepath','Таймкод '+n.time));if(n.source&&m.has(n.source)){const src=node('div','codepath');src.append(document.createTextNode('Источник: '),noteLink(n.source,m.get(n.source).title));b.append(src)}if(n.url)b.append(safeLink('Открыть первоисточник',n.url));
+function read(nid,recenter=false){const m=seen(),n=m.get(nid);if(!n)return;id('attach').disabled=false;id('deskCopy').disabled=false;const prior=selected;cardMap.get(prior)?.classList.remove('sel');selected=nid;const r=id('reader'),b=id('readBody');r.hidden=false;q('.main').classList.add('has-reader');cardMap.get(nid)?.classList.add('sel');const linked=new Set([nid]);for(const e of graph.edges){if(e.from===nid)linked.add(e.to);if(e.to===nid)linked.add(e.from)}for(const [key,el] of cardMap)el.classList.toggle('unrelated',!linked.has(key));const moved=active!==n.group;if(moved){active=n.group;renderNav();renderHeading()}if(recenter||moved||!prior){const local=graph.notes.filter(x=>x.group===n.group&&linked.has(x.id)),a=area(local),z=bound(Math.min((stage.clientWidth-45)/(a.r-a.l),(stage.clientHeight-75)/(a.b-a.t)),.65,1.02);cam={z,x:stage.clientWidth/2-(n.x+W/2)*z,y:(stage.clientHeight-45)/2-(n.y+H/2)*z};if(local.length>1&&z*(a.r-a.l)<stage.clientWidth-20&&z*(a.b-a.t)<stage.clientHeight-55){cam.x=(stage.clientWidth-(a.r-a.l)*z)/2-a.l*z;cam.y=(stage.clientHeight-45-(a.b-a.t)*z)/2-a.t*z}apply()}else{apply()}drawEdges();b.replaceChildren();b.scrollTop=0;b.append(node('div','eyebrow',trackCaption(n)),node('h2','',n.title),stateMark(stateOf(n),true));if(n.summary)b.append(node('p','lead',n.summary));{const route=stateOf(n).workaroundNote;if(route){const via=node('div','obsoleteEvidence');via.append(node('span','','Обход: '),noteLink(route.id,route.title));b.append(via)}}{const proof=AtlasStream.obsoleteProof(n,graph.notes);if(proof){const why=node('div','obsoleteEvidence');why.append(node('span','','Причина снятия блокера: '),noteLink(proof.id,proof.title));b.append(why)}}projectOverview(n,b);tagList(n,b);if(n.time)b.append(node('div','codepath','Таймкод '+n.time));if(n.source&&m.has(n.source)){const src=node('div','codepath');src.append(document.createTextNode('Источник: '),noteLink(n.source,m.get(n.source).title));b.append(src)}if(n.url)b.append(safeLink('Открыть первоисточник',n.url));
 const d=graph.edges.filter(e=>e.from===nid),u=graph.edges.filter(e=>e.to===nid),tabs=node('div','noteTabs');tabs.setAttribute('role','tablist');tabs.setAttribute('aria-label','Содержание заметки');const tb=node('button','','Текст'),rb=node('button','','Связи ('+(d.length+u.length)+')'),text=node('section'),links=node('section');text.id='note-text';links.id='note-links';text.setAttribute('role','tabpanel');links.setAttribute('role','tabpanel');links.hidden=true;const activate=rel=>{tb.setAttribute('aria-selected',String(!rel));rb.setAttribute('aria-selected',String(rel));text.hidden=rel;links.hidden=!rel};tb.setAttribute('role','tab');rb.setAttribute('role','tab');tb.setAttribute('aria-controls',text.id);rb.setAttribute('aria-controls',links.id);tb.onclick=()=>activate(false);rb.onclick=()=>activate(true);tabs.append(tb,rb);activate(false);text.append(md(n.body,n.path));text.append(node('div','codepath',n.path),button('Ссылка для агента','outline',()=>clip(n,'context')));
 for(const [items,title,from] of [[d,'Исходящие связи',true],[u,'Обратные ссылки',false]]){const sec=node('section','detailSection');sec.append(node('div','eyebrow',title+' ('+items.length+')'));if(!items.length)sec.append(node('p','codepath','Пока нет связей'));for(const e of items){const other=m.get(from?e.to:e.from),btn=node('button','refRow'),txt=node('span');txt.append(node('strong','',other.title),node('small','',groups().get(other.group)?.title||''));txt.style.display='grid';txt.style.gap='2px';btn.append(txt,node('small','',edgeKind[e.type]));btn.onclick=()=>read(other.id,true);sec.append(btn)}links.append(sec)}b.append(tabs,text,links);attachmentList(n,text);const age=ageMark(n);age.classList.add('detailAge');if(age.textContent)text.append(age);historyBlock(n.path,text);q('[data-do="closeRead"]').focus({preventScroll:true})}
 function modal(title){if(!dlg.open){focusReturn=document.activeElement;dlg.showModal()}mb.replaceChildren();id('modalTitle').textContent=title}

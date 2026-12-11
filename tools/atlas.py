@@ -87,7 +87,6 @@ def validate(g):
  tracker_index(g)  # Reject incomplete or broken project chains before writing.
  return g
 
-TRACK_STATUS={'requested','recorded','reported-done','verified','active','waiting','blocked'}
 TRACK_TYPE={'project','request','decision','work','evidence','artifact','blocker','next','assignment'}
 def tracker_index(g):
     projects={}
@@ -99,13 +98,17 @@ def tracker_index(g):
             _,_,remainder=tag.partition('/')
             key,sep,value=remainder.partition('/')
             if not sep:continue
+            if key=='workaround-for':
+                req(SAFE.fullmatch(value), 'Tracker workaround target: '+n['id']);continue
             if key=='owner':
                 req(SAFE.fullmatch(value) and value not in owners,'Tracker owner: '+n['id']);owners.append(value);continue
             req(key in ('project','type','status','date','seq','at') and key not in values, 'Tracker metadata: '+n['id'])
             values[key]=value
         if not values:continue
         req(set(values)=={'project','type','status','date','seq','at'},'Incomplete tracker metadata: '+n['id'])
-        req(SAFE.fullmatch(values['project']) and values['type'] in TRACK_TYPE and values['status'] in TRACK_STATUS,'Tracker values: '+n['id'])
+        status=values['status']
+        req(SAFE.fullmatch(values['project']) and values['type'] in TRACK_TYPE and status.strip()
+            and not re.search(r'[\x00-\x1f\x7f]',status),'Tracker values: '+n['id'])
         req(re.fullmatch(r'\d{4}-\d\d-\d\d',values['date']) and re.fullmatch(r'\d{4,8}',values['seq']),'Tracker date/sequence: '+n['id'])
         from datetime import date,datetime
         date.fromisoformat(values['date'])
