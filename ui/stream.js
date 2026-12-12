@@ -1,8 +1,13 @@
 'use strict';globalThis.AtlasStream=(()=>{
 const types={request:'Запрос',decision:'Решение',work:'Работа',evidence:'Проверка',artifact:'Результат',blocker:'Блокер',next:'Дальше',assignment:'Исполнитель'};
 const kinds={created:'Создан файл',modified:'Изменён файл',deleted:'Удалён файл',renamed:'Переименован файл'};
-function status(raw){
+const primaryStatuses=new Set(['verified','reported-done','blocked','active','waiting','requested','recorded']);
+function customStatus(raw){
+ return typeof raw==='string'&&raw.trim()&&!/[\x00-\x1f\x7f]/.test(raw)?['info','·',raw,'Статус из карточки: '+raw]:['info','·','Не определён','Нет подтверждённого статуса.'];
+}
+function status(raw,derived=true){
  const known={
+ 'workaround':['progress','↪','Обход','Есть обходной путь. Блокер не считается снятым.'],
  'user-request':['request','»','Запрос пользователя','Запрос или поправка пользователя; это не статус исполнения.'], verified:['completed','✓','Проверено','Проверенное выполнение (verified).'],
  'reported-done':['completed','✓','Сообщили о готовности','Готовность сообщена, отдельная проверка не подтверждена (reported-done).'],
  obsolete:['obsolete','⊘','Не актуален','Прежнее препятствие снято или утратило актуальность подтверждённой записью; исходная история сохранена.'],
@@ -12,7 +17,7 @@ function status(raw){
  requested:['info','·','Запрошено','Зафиксирован запрос (requested); работа ещё не подтверждена.'],
  recorded:['info','·','Сведения','Информационная запись (recorded).']
  };
- const row=Object.hasOwn(known,raw)?known[raw]:['info','·','Не определён','Нет подтверждённого статуса.'];
+ const row=Object.hasOwn(known,raw)&&(derived||primaryStatuses.has(raw))?known[raw]:customStatus(raw);
  return {tone:row[0],symbol:row[1],label:row[2],description:row[3]};
 }
 function items(events,files){
@@ -36,7 +41,9 @@ function attachments(text){const out=new Map();for(const m of String(text||'').m
  // At the physically tiny overview, fit one complete glyph line into the card rather than cutting its baseline.
  const vertical=Math.max(12*safe,Math.min(2.5,Math.max(.45,(165*safe-11*1.13-2*safe)/2)));
  const titleFloor=Math.min(11,(165*safe-2*(vertical+safe))/1.13-.05);
- return {'--status-min':Math.max(3.5/safe,4)+'px','--status-mark':Math.max(14,9.5/safe)+'px','--status-symbol':Math.max(12,9/safe)+'px','--status-inset':Math.max(2,.65/safe)+'px',
+ return { '--workaround-left':(165*safe<Math.max(22,32*safe)?292-Math.max(14,9.5/safe)-Math.max(2,.65/safe)-1:Math.max(2,.65/safe))+'px',
+ '--workaround-top':(165*safe<Math.max(22,32*safe)?Math.max(2,.65/safe):Math.max(2,.65/safe)+Math.max(14,9.5/safe)+2)+'px',
+ '--status-min':Math.max(3.5/safe,4)+'px','--status-mark':Math.max(14,9.5/safe)+'px','--status-symbol':Math.max(12,9/safe)+'px','--status-inset':Math.max(2,.65/safe)+'px',
  '--atlas-title':Math.max(20,titleFloor/safe)+'px','--atlas-map-title':Math.max(23,titleFloor/safe)+'px','--atlas-left':Math.max(19,(10.8+1.2*compact)/safe)+'px','--atlas-right':Math.max(14,(.5+2*compact)/safe)+'px','--atlas-vertical':vertical/safe+'px',
  '--atlas-chrome':smooth(.20,.58,safe),'--atlas-body':smooth(.56,.83,safe),'--atlas-gap':smooth(.24,.60,safe),'--atlas-label':1-smooth(.28,.57,safe),'--atlas-wire':.42+.58*smooth(.16,.72,safe),'--atlas-cross':1-smooth(.19,.63,safe),'--atlas-tint':(9*(1-smooth(.16,.7,safe)))+'%',
  '--atlas-lines':titleReveal===0?1:2,'--atlas-title-extent':1+titleReveal,'--atlas-title-mask':titleReveal>0&&titleReveal<1?'linear-gradient(to bottom,#000 0 1.13em,rgba(0,0,0,'+titleReveal+') 1.13em 100%)':'none'};
@@ -59,20 +66,65 @@ function obsoleteProof(row,notes){
  }
  return selected;
 }
-function projectContext(row,notes){
+function projectContext(row,notes,links=workaroundIndex(notes)){
  const slug=trackTag(row,'project');if(!slug)return null;
  let root=null,stage=null,request=null,stageSeq=-1,requestSeq=-1;
  for(const n of notes){if(trackTag(n,'project')!==slug)continue;const type=trackTag(n,'type'),raw=trackTag(n,'seq');if(!/^\d+$/.test(raw||''))continue;const seq=Number(raw);if(!Number.isSafeInteger(seq))continue;
   if(type==='project'&&seq===0){root=n;continue}
   if(userRequest(n)){if(seq>requestSeq){requestSeq=seq;request=n}continue}
-  if(['work','evidence','artifact','blocker','next','assignment'].includes(type)&&seq>stageSeq){stageSeq=seq;stage=n}
+  if(['work','evidence','artifact','blocker','next','assignment'].includes(type)&&seq>stageSeq&&!links.openAttempts.has(n)){stageSeq=seq;stage=n}
  }
  return root?{root,stage,request}:null;
 }
+function trackSequence(n){
+ const raw=n&&trackTag(n,'seq');if(!/^\d+$/.test(raw||''))return null;
+ const seq=Number(raw);return Number.isSafeInteger(seq)?seq:null;
+}
+function workaroundIndex(notes){
+ const targets=new Map(),badges=new Map(),resolved=new Map(),openAttempts=new Set(),key=(slug,id)=>slug+'\0'+id;
+ for(const n of notes){
+  const slug=trackTag(n,'project'),raw=trackTag(n,'status'),id=n.canonicalId||n.id;
+  const type=trackTag(n,'type');
+  if(slug&&id&&type!=='project'&&type!=='request'&&(raw==='blocked'||raw==='waiting'&&type==='blocker')){
+   const k=key(slug,id);targets.set(k,targets.has(k)?null:n);
+  }
+ }
+ for(const n of notes){
+  const slug=trackTag(n,'project'),seq=trackSequence(n);
+  if(!slug||seq===null||userRequest(n))continue;
+  for(const tag of n.tags||[]){
+   if(!tag.startsWith('tracker/workaround-for/'))continue;
+   const target=targets.get(key(slug,tag.slice('tracker/workaround-for/'.length)));
+   const prior=target&&trackSequence(target);
+   if(prior==null||seq<=prior)continue;
+   badges.set(n,n);
+   if(seq>(trackSequence(badges.get(target))??-1))badges.set(target,n);
+   if(!resolved.has(target))resolved.set(target,!!obsoleteProof(target,notes));
+   // A work-in-progress bypass is not a new primary project stage.
+   // Explicit supersedes evidence or a new blocker can still change it.
+   if(!resolved.get(target)&&trackTag(n,'status')!=='blocked')openAttempts.add(n);
+  }
+ }
+ return {badges,openAttempts};
+}
+function cardStatus(n,notes,links=workaroundIndex(notes)){
+ const proof=obsoleteProof(n,notes);
+ const row=trackTag(n,'type')==='project'?(projectContext(n,notes,links)?.stage||n):n;
+ const raw=trackTag(row,'status'),linked=links.badges.get(row);
+ const workaround=!!linked||!!row.tags?.includes('tracker/workaround');
+ const workaroundNote=linked&&linked!==row?linked:null;
+ const secondary={workaround,workaroundNote};
+ if(proof){const s=status('obsolete');return {...s,category:'obsolete',...secondary,description:s.description+' Основание: '+proof.title}}
+ if(userRequest(n)&&(!raw||primaryStatuses.has(raw))&&!(workaround&&raw==='blocked'))return {...status('user-request'),category:'user-request',...secondary};
+ const primary=primaryStatuses.has(raw);
+ const category=primary?(raw==='reported-done'?'verified':raw):typeof raw==='string'&&raw.trim()?'status:'+raw:'recorded';
+ return {...status(raw,false),category,...secondary};
+}
+function statusMatches(state,key){return !key||state?.category===key||key==='workaround'&&!!state?.workaround}
 function splitTags(tags){const visible=[],metadata=[];for(const t of tags)(t==='tracker'||t.startsWith('tracker/')?metadata:visible).push(t);return {visible,metadata}}
 function attachmentRevisions(snapshot){
  const revisions=new Map((snapshot.filePaths||[]).filter(p=>p.startsWith('Assets/Attachments/')).map(p=>[p,'present']));
  for(const e of snapshot.fileEvents||[]){if(revisions.has(e.path))revisions.set(e.path,e.id);if(revisions.has(e.previous))revisions.set(e.previous,e.id)}
  return revisions;
 }
-return {items,attachments,attachmentRevisions,status,zoomStyle,folderRegions,zoomStyleFolder,resolveLink,trackTag,userRequest,obsoleteProof,projectContext,splitTags}})();
+return {items,attachments,attachmentRevisions,status,zoomStyle,folderRegions,zoomStyleFolder,resolveLink,trackTag,userRequest,obsoleteProof,projectContext,cardStatus,statusMatches,workaroundIndex,splitTags}})();

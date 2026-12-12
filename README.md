@@ -2,7 +2,9 @@
 
 A Windows desktop workspace for project knowledge, evidence, and agent coordination. Atlas renders Markdown files, explicit links and a single navigable canvas. The filesystem remains the source of truth.
 
-- Pan and zoom the whole graph with the mouse; press **F** to fit, **/** to search.
+- Pan and zoom the whole graph with the mouse; press **F** to fit, **/** to open the full note search.
+- Press **Ctrl+F** to find text without obscuring the map. Matching cards show highlighted text, including a temporary excerpt for clipped descriptions or body-only results. In an open note, the same shortcut searches the visible text. **Enter** and **Shift+Enter** navigate, **Esc** clears the search and restores the original descriptions. These previews never change the Markdown files.
+- Keep a blocker visible while tracking a workaround separately. Custom status labels and independent workaround markers are documented in the [vault format](docs/vault-format.md).
 - Project notes in physical folders; stable canonical card IDs keep links intact when moving files.
 - Distinct statuses for user requests, verified evidence, work, waiting and blocked. An obsolete blocker is dimmed only when a later, explicit same-project evidence card supersedes it.
 - File activity and local Git history, including version inspection and non-overwriting restore.
@@ -10,6 +12,8 @@ A Windows desktop workspace for project knowledge, evidence, and agent coordinat
 - Background tray app; close the window to keep file watching.
 - GPU-backed canvas rendering is enabled by default without removing graph cards. The Theme panel offers GPU and DOM compatibility modes; Atlas remembers the explicit choice locally and falls back to DOM if WebGL2 is unavailable or lost. GPU text and line rasterization can differ slightly from DOM; active cards and attachment previews retain their native presentation.
 - Seven appearance presets (Dark, Light, Violet, Rose, Ocean, Forest, Custom), with neutral Dark as default. The title-bar Theme control includes Hue Shift for decorative accents and collection colors, independent reset, and saved preferences. Semantic states retain their own hue and contrast.
+
+In the **?** management panel, turn on **Autostart** to start Atlas in the notification area when the current Windows user signs in. Turning it off removes only Atlas's own exact startup entry. Windows Startup Apps settings can independently disable startup; Atlas does not override them. The selected vault is retained in the launch arguments.
 
 Hover a status in the legend to preview that status without filtering or moving the canvas.
 
@@ -64,7 +68,7 @@ Install Rust 1.98.1 (the CI-tested toolchain) with the Windows MSVC toolchain, V
 
 ```powershell
 cargo test --locked
-node --test tools/tests.cjs tools/file-event-dedupe.test.cjs tools/obsolete-blocker.test.cjs tools/theme.test.cjs
+node --test tools/tests.cjs tools/file-event-dedupe.test.cjs tools/obsolete-blocker.test.cjs tools/theme.test.cjs tools/updater.test.cjs tools/sync.test.cjs tools/renderer.test.cjs tools/autostart.test.cjs tools/flexible-status.test.cjs tools/note-find.test.cjs
 python -m unittest discover -s tools -p "test_*.py"
 cargo build --release --locked
 ```

@@ -2332,7 +2332,7 @@ dependencies = [
 
 [[package]]
 name = "nyades-atlas"
-version = "0.2.3"
+version = "0.2.4"
 dependencies = [
  "arboard",
  "base64 0.22.1",
@@ -2345,6 +2345,8 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",
+ "webview2-com",
+ "windows-core",
  "windows-sys 0.61.2",
 ]
 

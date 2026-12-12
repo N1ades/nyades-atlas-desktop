@@ -1,0 +1,110 @@
+/* Search the open note without disturbing its layout or inline links. */
+.noteFind:not([hidden]) {
+  display:flex;
+  align-items:center;
+  gap:3px;
+  flex:none;
+  padding:6px 9px;
+  border-bottom:1px solid var(--theme-line);
+  background:var(--theme-panel);
+  color:var(--theme-ink);
+}
+.noteFind input {
+  flex:1 1 0;
+  min-width:0;
+  padding:6px 9px;
+  font:inherit;
+  font-size:13px;
+  border:1px solid var(--theme-edge);
+  border-radius:7px;
+  color:var(--theme-ink);
+  background:var(--theme-bg);
+}
+.noteFind input::placeholder { color:var(--theme-muted) }
+.noteFind input:focus { outline:2px solid var(--theme-accent); outline-offset:-1px }
+.noteFind output {
+  min-width:38px;
+  text-align:center;
+  margin:0 3px;
+  font:500 12px/1.3 system-ui,sans-serif;
+  font-variant-numeric:tabular-nums;
+  white-space:nowrap;
+  color:var(--theme-muted);
+}
+.noteFind.noMatch output { color:var(--theme-ink) }
+.noteFind button {
+  display:grid;
+  place-items:center;
+  flex:0 0 29px;
+  min-height:30px;
+  border-radius:6px;
+  font:500 18px/1 system-ui,sans-serif;
+  color:var(--theme-ink);
+}
+.noteFind button:enabled:hover { background:var(--theme-hover) }
+.noteFind button:disabled { opacity:.4; cursor:default }
+::highlight(atlas-find) { background-color:#ffe58b; color:#241b03 }
+::highlight(atlas-find-current) { background-color:#ff9246; color:#211100; text-decoration:underline }
+
+.result>span { min-width:0; overflow-wrap:anywhere }
+.result .findSnippet {
+  display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical;
+  overflow:hidden; font-size:13px; line-height:1.45; color:var(--theme-ink); margin-top:4px;
+}
+.result mark { color:#291d00; background:#ffe58b; border-radius:2px }
+.result:focus-visible mark { color:#211100; background:#ff9246 }
+.result:focus-visible { background:var(--theme-hover); outline-offset:-2px }
+.atlasFindOutlines {
+  position:absolute; inset:0; width:100%; height:100%; pointer-events:none; z-index:1;
+}
+.atlasFindOutline { stroke:#ffce55; stroke-width:2px; fill:rgba(255,195,33,.12) }
+.atlasFindOutline.current { stroke:#ff9648; stroke-width:3px; fill:rgba(255,153,51,.23) }
+
+/* Ctrl+F shares the existing 54px heading. No floating panel, backdrop or
+   extra grid row: the usable canvas is identical with the bar open/closed. */
+.sceneTitle:has(.mapFind:not([hidden])) > div:has(h1) { min-width:0 }
+.sceneTitle:has(.mapFind:not([hidden])) h1 { overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+.sceneTitle .mapFind:not([hidden]) {
+  margin-left:auto; padding:0; border:0; min-width:0; flex:0 0 auto;
+}
+.mapFind #mapFindQuery { flex:0 0 auto; width:clamp(135px,16vw,216px); height:32px }
+.mapFind output { min-width:53px; font-size:12px }
+.mapFind #mapFindContext {
+  max-width:min(19vw,240px); margin-right:10px; text-overflow:ellipsis;
+  overflow:hidden; white-space:nowrap; font:400 12px/1.35 system-ui,sans-serif;
+  color:var(--theme-muted);
+}
+.mapFind #mapFindContext:empty { display:none }
+.mapFind mark, ::highlight(atlas-map-current) { background-color:#ffdd7b; color:#221802 }
+.atlasFindOutlines { user-select:none }
+.atlasFindOutline.current { fill:rgba(255,154,35,.12); stroke:#ff963e; stroke-width:3px }
+@media (max-width:1070px) {
+  .mapFind #mapFindContext { display:none }
+}
+@media (max-width:720px) {
+  .sceneTitle:has(.mapFind:not([hidden])) { gap:5px }
+  .sceneTitle:has(.mapFind:not([hidden])) .crumb,
+  .sceneTitle:has(.mapFind:not([hidden])) .crumbSep,
+  .sceneTitle:has(.mapFind:not([hidden])) .dot { display:none }
+  .mapFind #mapFindQuery { width:clamp(108px,25vw,155px) }
+}
+
+/* Match ink lives in the card, not in the map outline. Use the same DOM
+   typography in GPU overlays, including cards that normally show a thumbnail. */
+.stage .card .cardNameText mark, .stage .card .summary mark {
+  color:#221802; background:#ffe47d; border-radius:2px; padding:0;
+}
+.stage .card.mapFindActive mark, ::highlight(atlas-map-current) {
+  color:#200f03; background-color:#ffad57; text-decoration:underline;
+}
+.stage .card.mapFindExcerpt .noteThumb { display:none }
+.stage .card.mapFindExcerpt .summary {
+  display:-webkit-box; opacity:1; visibility:visible; flex:none;
+  overflow-wrap:anywhere; -webkit-line-clamp:2; line-height:1.42; max-height:2.84em;
+}
+.stage .card.mapFindExcerpt .summary.mapFindDense {
+  font-size:12px; line-height:1.42; max-height:4.26em; -webkit-line-clamp:3;
+}
+.stage .card .cardNameText.mapFindDense { font-size:16px; -webkit-line-clamp:2 }
+.stage .card.mapFindReadable .cardName:has(mark) { line-height:1.4; max-height:2.8em }
+.stage .card.mapFindReadable { row-gap:4px }

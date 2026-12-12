@@ -10,6 +10,8 @@ mod updater;
 mod updater_win;
 mod updater_install;
 mod updater_policy;
+mod autostart;
+mod find_keys;
 use serde_json::{Value, json};
 use std::{path::PathBuf, sync::{Arc,Mutex,atomic::{AtomicBool,Ordering}}, thread};
 use tauri::{
@@ -125,7 +127,7 @@ fn show(app: &tauri::AppHandle) -> tauri::Result<()> {
         .windows
         .first()
         .expect("bundled window config");
-    WebviewWindowBuilder::from_config(app, cfg)?
+    let window = WebviewWindowBuilder::from_config(app, cfg)?
         .on_navigation(|u| {
             matches!(
                 (u.scheme(), u.host_str()),
@@ -133,6 +135,11 @@ fn show(app: &tauri::AppHandle) -> tauri::Result<()> {
             )
         })
         .build()?;
+    window.with_webview(|webview| {
+        if let Err(error) = find_keys::install(&webview.controller()) {
+            eprintln!("WebView2 Ctrl+F handler unavailable: {error}");
+        }
+    })?;
     Ok(())
 }
 fn card_arg(args: &[String]) -> Result<Option<String>, String> {
@@ -184,6 +191,14 @@ fn open_requested(app: &tauri::AppHandle, args: &[String]) {
         }
     }
 }
+#[tauri::command]
+fn autostart_status(state: tauri::State<'_, Data>) -> Result<autostart::Status, String> {
+    autostart::status(state.root.as_ref().map_err(Clone::clone)?)
+}
+#[tauri::command]
+fn set_autostart(state: tauri::State<'_, Data>, enabled: bool) -> Result<autostart::Status, String> {
+    autostart::set(state.root.as_ref().map_err(Clone::clone)?, enabled)
+}
 fn main() {
     unsafe {
         use windows_sys::Win32::UI::HiDpi::*;
@@ -192,6 +207,18 @@ fn main() {
     let args = std::env::args().collect::<Vec<_>>();
     if let Some(result)=sync_compat::cli(&args){
         match result{Ok(v)=>{println!("{v}");return},Err(e)=>{eprintln!("{e}");std::process::exit(2)}}
+    }
+    if let Some(action) = args.get(1).map(String::as_str).filter(|a| matches!(*a, "--autostart-status" | "--autostart-enable" | "--autostart-disable")) {
+        let result = vault::locate().and_then(|root| match action {
+            "--autostart-status" => autostart::status(&root),
+            "--autostart-enable" => autostart::set(&root, true),
+            "--autostart-disable" => autostart::set(&root, false),
+            _ => unreachable!(),
+        });
+        match result {
+            Ok(status) => { println!("{}", serde_json::to_string(&status).expect("autostart status")); return; },
+            Err(e) => { eprintln!("{e}"); std::process::exit(2); },
+        }
     }
     if args.get(1).map(String::as_str)==Some("--atlas-update-identity"){
         std::process::exit(if updater_policy::identity(&args){0}else{2});
@@ -288,7 +315,9 @@ fn main() {
             git_sync_status,
             git_sync_enable,
             git_sync_disable,
-            git_sync_now
+            git_sync_now,
+            autostart_status,
+            set_autostart
         ])
         .setup(|app| {
             let open = MenuItem::with_id(app, "open", "Открыть Atlas", true, None::<&str>)?;
